@@ -1,0 +1,49 @@
+{
+  "realm": "rhino",
+  "enabled": true,
+  "accessTokenLifespan": 900,
+  "clients": [
+    {
+      "clientId": "rhino-api",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "fb1e7c7605769b5f60dad7650d7acd8ae7d1e713a6c5f973",
+      "serviceAccountsEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": true,
+      "redirectUris": [
+        "http://localhost:*"
+      ],
+      "protocolMappers": [
+        {
+          "name": "audience-rhino-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "rhino-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "test-user",
+      "enabled": true,
+      "email": "test-user@example.test",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "User",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "_9o9VLPcLy841PhI",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

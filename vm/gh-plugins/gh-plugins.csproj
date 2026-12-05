@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>gh-plugins</AssemblyName>
+  </PropertyGroup>
+
+  <!-- In the sandbox (stage 1 passes -p:RhinoDir=/usr/lib/rhino3d): compile against Rhino's GH_IO and
+       load it, and Rhino's cross-platform System.Drawing.Common, from that folder at runtime. -->
+  <ItemGroup Condition="'$(RhinoDir)' != ''">
+    <Reference Include="GH_IO">
+      <HintPath>$(RhinoDir)/GH_IO.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Local Windows build: pass -p:GhIoPath=...\GH_IO.dll from a Rhino install. -->
+  <ItemGroup Condition="'$(RhinoDir)' == ''">
+    <Reference Include="GH_IO">
+      <HintPath>$(GhIoPath)</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <PackageReference Include="System.Drawing.Common" Version="11.0.0" />
+  </ItemGroup>
+</Project>

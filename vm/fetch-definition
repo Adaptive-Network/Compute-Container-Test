@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Stage 2 fetch script. Installed at /opt/scripts/fetch-definition in stage 1 and run as root in stage 2.
+#
+# Env in:
+#   SCRIPT_ID      GUID of the script
+#   PROVIDER_URL   e.g. https://rhino-dev.<tailnet>.ts.net
+#   DOWNLOAD_HOST  comma-separated hosts the signed URL may point at
+#   DEST_DIR       /opt/definitions
+#   MAX_BYTES      optional download cap (default 100 MB)
+#
+# The sandbox firewall adds "Authorization: Bearer <caller JWT>" to every request to
+# PROVIDER_URL's host. The JWT never enters this VM.
+#
+# Steps:
+#   1. GET "$PROVIDER_URL/scripts/$SCRIPT_ID"  ->  {"url": "<signed download URL>"}
+#   2. Refuse unless the signed URL is https and its host is in DOWNLOAD_HOST. The URL is never printed.
+#   3. Download with a size cap and timeout; save as "$DEST_DIR/$SCRIPT_ID.gh" (binary) or ".ghx" (XML), 0644.
+#   4. Last stdout line: {"path":"...","bytes":N,"sha256":"..."}
+set -euo pipefail
+
+fail() { echo "fetch-definition: $*" >&2; exit 1; }
+
+: "${SCRIPT_ID:?SCRIPT_ID is required}" "${PROVIDER_URL:?PROVIDER_URL is required}"
+: "${DOWNLOAD_HOST:?DOWNLOAD_HOST is required}" "${DEST_DIR:?DEST_DIR is required}"
+MAX_BYTES=${MAX_BYTES:-104857600}
+id=${SCRIPT_ID,,}
+[[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "SCRIPT_ID is not a GUID"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# 1. Ask the provider for a signed download URL.
+code=$(curl -sS --proto =https --max-time 30 -o "$tmp/resp.json" -w '%{http_code}' \
+  "${PROVIDER_URL%/}/scripts/$id") || fail "provider unreachable"
+[ "$code" = 200 ] || fail "provider returned HTTP $code: $(head -c 300 "$tmp/resp.json")"
+url=$(jq -er '.url | strings' "$tmp/resp.json") || fail "provider response has no url"
+
+# 2. Only https, no credentials in the URL, and the host must be listed in DOWNLOAD_HOST.
+rest=${url#https://}
+[ "$rest" != "$url" ] || fail "signed URL is not https"
+authority=${rest%%[/?#]*}
+[[ $authority != *@* ]] || fail "signed URL contains credentials"
+host=${authority%%:*}
+host=${host,,}
+allowed=false
+IFS=, read -ra hosts <<< "$DOWNLOAD_HOST"
+for h in "${hosts[@]}"; do
+  h=${h//[[:space:]]/}
+  [ "$host" = "${h,,}" ] && allowed=true
+done
+$allowed || fail "signed URL host '$host' is not in DOWNLOAD_HOST"
+
+# 3. Download. No redirects (they could leave DOWNLOAD_HOST). curl errors don't include the query string.
+code=$(curl -sS --proto =https --max-time 120 --max-filesize "$MAX_BYTES" \
+  -D "$tmp/headers" -o "$tmp/file" -w '%{http_code}' "$url") || fail "download failed"
+[ "$code" = 200 ] || fail "download returned HTTP $code"
+bytes=$(stat -c %s "$tmp/file")
+[ "$bytes" -gt 0 ] || fail "downloaded file is empty"
+[ "$bytes" -le "$MAX_BYTES" ] || fail "downloaded file is larger than $MAX_BYTES bytes"
+
+# .ghx is XML; .gh is a binary archive. Trust the filename the server sends, else sniff the content.
+head=$(head -c 512 "$tmp/file" | tr -d '\000' | tr '[:upper:]' '[:lower:]')
+[[ $head != *"<html"* && $head != *"<!doctype html"* ]] || fail "download is an HTML page, not a definition"
+ext=gh
+if grep -qiE '^content-disposition:.*filename="?[^";]*\.ghx' "$tmp/headers"; then
+  ext=ghx
+elif [[ $head == *"<?xml"* || $head == *"<archive"* ]]; then
+  ext=ghx
+fi
+
+dest="$DEST_DIR/$id.$ext"
+rm -f "$DEST_DIR/$id.gh" "$DEST_DIR/$id.ghx"
+install -m 0644 "$tmp/file" "$dest"
+sha=$(sha256sum "$dest" | cut -d' ' -f1)
+printf '{"path":"%s","bytes":%d,"sha256":"%s"}\n' "$dest" "$bytes" "$sha"

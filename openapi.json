@@ -1,0 +1,495 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Rhino Compute Sandbox API",
+    "version": "0.1.0",
+    "description": "Hono API that builds Rhino Compute environments in Vercel Sandbox snapshots and solves Grasshopper definitions in throwaway sandboxes.\n\nFlow: POST /images/base (once) → POST /scripts → POST /scripts/{ScriptId}/plugins → POST /solve or the /batches endpoints.\n\nEvery route except /healthz needs a Keycloak access token (realm `rhino`, audience `rhino-api`). In Postman, use the `keycloak` OAuth 2.0 scheme (password grant) to fetch one; the test user and client secret are in keycloak/realm.json."
+  },
+  "servers": [
+    { "url": "http://localhost:3000", "description": "Local (npm run dev)" },
+    {
+      "url": "https://{deployment}",
+      "description": "Deployed on Vercel",
+      "variables": { "deployment": { "default": "rhino-compute-sandboxes-test.vercel.app" } }
+    }
+  ],
+  "security": [{ "bearer": [] }, { "keycloak": [] }],
+  "tags": [
+    { "name": "Images", "description": "Stage 1: build the base snapshot" },
+    { "name": "Scripts", "description": "Stages 2 and 3: download a definition, install plugins, record inputs" },
+    { "name": "Solve", "description": "Stage 4: one synchronous solve" },
+    { "name": "Batches", "description": "Stages 4 and 5: many payloads, solved by a workflow, optional callback" },
+    { "name": "Runs", "description": "Status and billing runtime" },
+    { "name": "Health" }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Liveness check",
+        "operationId": "healthz",
+        "security": [],
+        "responses": {
+          "200": { "description": "OK", "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } } }
+        }
+      }
+    },
+    "/images/base": {
+      "post": {
+        "tags": ["Images"],
+        "summary": "Build the base snapshot (stage 1)",
+        "description": "Starts a durable workflow that installs .NET, rhino-compute, yak-cli, the VM scripts and the gh-plugins parser into the `base-{BASE_VERSION}` sandbox, then snapshots it. Poll GET /runs/{runId}. Takes several minutes.",
+        "operationId": "buildBase",
+        "responses": {
+          "202": { "description": "Workflow started", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunStarted" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/scripts": {
+      "post": {
+        "tags": ["Scripts"],
+        "summary": "Download a definition (stage 2)",
+        "description": "Checks with the provider that the caller can access the script, then boots `s2-{ScriptId}` from the base snapshot. The sandbox fetches the definition (the caller's JWT is added by the sandbox firewall) and lists its plugins. Returns the cached result if already built, unless `force=true`.",
+        "operationId": "downloadScript",
+        "parameters": [{ "$ref": "#/components/parameters/Force" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ScriptRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Already downloaded", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Script" } } } },
+          "201": { "description": "Downloaded now", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Script" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/StageFailed" }
+        }
+      }
+    },
+    "/scripts/{ScriptId}/plugins": {
+      "post": {
+        "tags": ["Scripts"],
+        "summary": "Install plugins and record inputs (stage 3)",
+        "description": "Boots `s3-{ScriptId}-{pluginsHash}` from the script's snapshot, installs each Yak package, starts Compute once to record the definition's inputs (/io), and snapshots the result. The returned `imageKey` is what /solve and /batches take. An empty package list is allowed.",
+        "operationId": "buildImage",
+        "parameters": [
+          { "$ref": "#/components/parameters/ScriptId" },
+          { "$ref": "#/components/parameters/Force" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PluginsRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Already built", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Image" } } } },
+          "201": { "description": "Built now", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Image" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/StageFailed" }
+        }
+      }
+    },
+    "/solve": {
+      "post": {
+        "tags": ["Solve"],
+        "summary": "Solve one payload (synchronous)",
+        "description": "Validates the payload against the image's recorded inputs, boots a throwaway sandbox from the image, starts Compute, solves, and returns Compute's response. Must finish within the function time limit; use a one-payload batch for longer solves.",
+        "operationId": "solve",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SolveRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Solved", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SolveResult" } } } },
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/StageFailed" }
+        }
+      }
+    },
+    "/batches": {
+      "post": {
+        "tags": ["Batches"],
+        "summary": "Create a batch",
+        "operationId": "createBatch",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BatchRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BatchCreated" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/batches/{batchId}": {
+      "get": {
+        "tags": ["Batches"],
+        "summary": "Batch status",
+        "description": "Overall status, per-payload status and duration, and the callback delivery status. Results are fetched separately.",
+        "operationId": "getBatch",
+        "parameters": [{ "$ref": "#/components/parameters/BatchId" }],
+        "responses": {
+          "200": { "description": "Batch", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Batch" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/batches/{batchId}/payloads": {
+      "post": {
+        "tags": ["Batches"],
+        "summary": "Add a payload",
+        "description": "Validated against the image's inputs when added. Limits: 500 payloads, 5 MB each, 200 MB per batch. Locked (409) once multisolve starts.",
+        "operationId": "addPayload",
+        "parameters": [{ "$ref": "#/components/parameters/BatchId" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PayloadRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Added", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PayloadAdded" } } } },
+          "400": { "$ref": "#/components/responses/ValidationFailed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/TooLarge" }
+        }
+      }
+    },
+    "/batches/{batchId}/multisolve": {
+      "post": {
+        "tags": ["Batches"],
+        "summary": "Solve every payload in the batch",
+        "description": "Locks the batch and starts a durable workflow: boot a sandbox from the image, solve each payload in turn, store results, then (if CALLBACK_URL is set) switch the sandbox's network to callback-only and POST a summary. The callback carries `Authorization: Bearer <CALLBACK_SECRET>` (added by the sandbox firewall) and `X-Delivery-Id: <batchId>`.",
+        "operationId": "multisolve",
+        "parameters": [{ "$ref": "#/components/parameters/BatchId" }],
+        "responses": {
+          "202": { "description": "Workflow started", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunStarted" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        },
+        "callbacks": {
+          "batchFinished": {
+            "https://callback.example.com/hooks/multisolve": {
+              "post": {
+                "summary": "Sent to CALLBACK_URL when the batch finishes",
+                "requestBody": {
+                  "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CallbackSummary" } } }
+                },
+                "responses": { "2XX": { "description": "Delivered" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/batches/{batchId}/results/{payloadId}": {
+      "get": {
+        "tags": ["Batches"],
+        "summary": "One payload's result",
+        "operationId": "getPayloadResult",
+        "parameters": [
+          { "$ref": "#/components/parameters/BatchId" },
+          { "name": "payloadId", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": { "description": "Result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PayloadResult" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/runs/{runId}": {
+      "get": {
+        "tags": ["Runs"],
+        "summary": "Run status and Compute runtime",
+        "description": "Works for base builds, solves and multisolves. `runtimeMs` is Compute uptime (end minus start, or now minus start while running): the billing figure.",
+        "operationId": "getRun",
+        "parameters": [{ "name": "runId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "Run", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Run" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "A Keycloak access token pasted in directly."
+      },
+      "keycloak": {
+        "type": "oauth2",
+        "description": "Keycloak realm `rhino`, client `rhino-api`. The password grant is for local testing only.",
+        "flows": {
+          "password": {
+            "tokenUrl": "https://rhino-dev.tailf0e546.ts.net:8443/realms/rhino/protocol/openid-connect/token",
+            "scopes": {}
+          },
+          "clientCredentials": {
+            "tokenUrl": "https://rhino-dev.tailf0e546.ts.net:8443/realms/rhino/protocol/openid-connect/token",
+            "scopes": {}
+          }
+        }
+      }
+    },
+    "parameters": {
+      "ScriptId": {
+        "name": "ScriptId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" },
+        "example": "11111111-1111-4111-8111-111111111111"
+      },
+      "BatchId": { "name": "batchId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+      "Force": {
+        "name": "force",
+        "in": "query",
+        "required": false,
+        "description": "Rebuild even if a snapshot already exists.",
+        "schema": { "type": "boolean", "default": false }
+      }
+    },
+    "schemas": {
+      "ScriptRequest": {
+        "type": "object",
+        "required": ["ScriptId"],
+        "properties": { "ScriptId": { "type": "string", "format": "uuid", "example": "11111111-1111-4111-8111-111111111111" } }
+      },
+      "Plugin": {
+        "type": "object",
+        "description": "A plugin library referenced by the definition, read by gh-plugins.",
+        "properties": {
+          "name": { "type": "string", "nullable": true, "example": "OpenNest" },
+          "version": { "type": "string", "nullable": true, "example": "1.2" },
+          "author": { "type": "string", "nullable": true, "example": "Petras Vestartas" },
+          "id": { "type": "string", "nullable": true, "example": "791ece99-2fb5-4f58-816c-6250644a9de0" }
+        }
+      },
+      "Script": {
+        "type": "object",
+        "properties": {
+          "ScriptId": { "type": "string", "format": "uuid" },
+          "path": { "type": "string", "description": "Path inside the sandbox", "example": "/opt/definitions/11111111-1111-4111-8111-111111111111.gh" },
+          "bytes": { "type": "integer", "example": 3709 },
+          "sha256": { "type": "string", "example": "94c62eeb8b01e4bb597b6fa85ae94ad1b692b1bf5499f5a3427ac5a384b03974" },
+          "plugins": { "type": "array", "items": { "$ref": "#/components/schemas/Plugin" } }
+        }
+      },
+      "Package": {
+        "type": "object",
+        "required": ["name", "version"],
+        "description": "A Yak package. Letters, digits, '.', '_' and '-' only.",
+        "properties": {
+          "name": { "type": "string", "pattern": "^[\\w.-]+$", "example": "OpenNest" },
+          "version": { "type": "string", "pattern": "^[\\w.-]+$", "example": "1.2.0" }
+        }
+      },
+      "PluginsRequest": {
+        "type": "object",
+        "properties": { "packages": { "type": "array", "items": { "$ref": "#/components/schemas/Package" }, "default": [] } }
+      },
+      "Image": {
+        "type": "object",
+        "properties": {
+          "imageKey": { "type": "string", "example": "s3-11111111-1111-4111-8111-111111111111-e3b0c44298fc" },
+          "packages": {
+            "type": "array",
+            "description": "On 201, each package also carries `ok` and `output` from yak install.",
+            "items": {
+              "allOf": [
+                { "$ref": "#/components/schemas/Package" },
+                { "type": "object", "properties": { "ok": { "type": "boolean" }, "output": { "type": "string" } } }
+              ]
+            }
+          },
+          "io": { "$ref": "#/components/schemas/Io" }
+        }
+      },
+      "Io": {
+        "type": "object",
+        "description": "Compute's /io response for the definition, recorded in stage 3. Only `Inputs` is used for validation.",
+        "additionalProperties": true,
+        "properties": {
+          "Inputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "Name": { "type": "string" },
+                "AtLeast": { "type": "integer" },
+                "AtMost": { "type": "integer" }
+              }
+            }
+          }
+        }
+      },
+      "DataItem": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string", "example": "System.Double" },
+          "data": { "type": "string", "example": "2.5" }
+        }
+      },
+      "GrasshopperValue": {
+        "type": "object",
+        "required": ["ParamName", "InnerTree"],
+        "properties": {
+          "ParamName": { "type": "string", "example": "Radius" },
+          "InnerTree": {
+            "type": "object",
+            "description": "Data tree: branch path (e.g. \"{0}\") to items.",
+            "additionalProperties": { "type": "array", "items": { "$ref": "#/components/schemas/DataItem" } },
+            "example": { "{0}": [{ "type": "System.Double", "data": "2.5" }] }
+          }
+        }
+      },
+      "GrasshopperPayload": {
+        "type": "object",
+        "required": ["values"],
+        "description": "Compute's own input format, passed through unchanged after validation.",
+        "properties": { "values": { "type": "array", "items": { "$ref": "#/components/schemas/GrasshopperValue" } } }
+      },
+      "SolveRequest": {
+        "type": "object",
+        "required": ["imageKey", "payload"],
+        "properties": {
+          "imageKey": { "type": "string" },
+          "payload": { "$ref": "#/components/schemas/GrasshopperPayload" }
+        }
+      },
+      "SolveResult": {
+        "type": "object",
+        "properties": {
+          "runId": { "type": "string", "format": "uuid" },
+          "durationMs": { "type": "integer", "description": "Time spent in the /grasshopper call" },
+          "result": { "type": "object", "additionalProperties": true, "description": "Compute's /grasshopper response" }
+        }
+      },
+      "BatchRequest": { "type": "object", "required": ["imageKey"], "properties": { "imageKey": { "type": "string" } } },
+      "BatchCreated": { "type": "object", "properties": { "batchId": { "type": "string", "format": "uuid" } } },
+      "PayloadRequest": {
+        "type": "object",
+        "required": ["payload"],
+        "properties": { "payload": { "$ref": "#/components/schemas/GrasshopperPayload" } }
+      },
+      "PayloadAdded": { "type": "object", "properties": { "payloadId": { "type": "integer", "example": 0 } } },
+      "Batch": {
+        "type": "object",
+        "properties": {
+          "batchId": { "type": "string", "format": "uuid" },
+          "imageKey": { "type": "string" },
+          "status": { "type": "string", "enum": ["open", "running", "completed", "completed_with_errors", "failed"] },
+          "runId": { "type": "string", "format": "uuid", "nullable": true },
+          "callback": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "status": { "type": "string", "enum": ["delivered", "failed"] },
+              "lastStatusCode": { "type": "integer", "nullable": true }
+            }
+          },
+          "payloads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payloadId": { "type": "integer" },
+                "status": { "type": "string", "enum": ["pending", "succeeded", "failed"] },
+                "error": { "type": "string", "nullable": true },
+                "durationMs": { "type": "integer", "nullable": true }
+              }
+            }
+          }
+        }
+      },
+      "PayloadResult": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["pending", "succeeded", "failed"] },
+          "result": { "type": "object", "nullable": true, "additionalProperties": true },
+          "error": { "type": "string", "nullable": true },
+          "durationMs": { "type": "integer", "nullable": true }
+        }
+      },
+      "CallbackSummary": {
+        "type": "object",
+        "properties": {
+          "event": { "type": "string", "enum": ["batch.completed", "batch.failed"] },
+          "batchId": { "type": "string", "format": "uuid" },
+          "ScriptId": { "type": "string", "format": "uuid" },
+          "status": { "type": "string", "enum": ["completed", "completed_with_errors", "failed"] },
+          "total": { "type": "integer" },
+          "succeeded": { "type": "integer" },
+          "failed": { "type": "integer" },
+          "durationMs": { "type": "integer" }
+        }
+      },
+      "RunStarted": { "type": "object", "properties": { "runId": { "type": "string", "format": "uuid" } } },
+      "Run": {
+        "type": "object",
+        "properties": {
+          "runId": { "type": "string", "format": "uuid" },
+          "kind": { "type": "string", "enum": ["base", "solve", "multisolve"] },
+          "status": { "type": "string", "enum": ["running", "completed", "failed"] },
+          "workflowStatus": { "type": "string", "nullable": true, "description": "Vercel Workflow run status, for base and multisolve" },
+          "imageKey": { "type": "string", "nullable": true },
+          "vcpus": { "type": "integer", "example": 4 },
+          "computeStartedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "computeEndedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "runtimeMs": { "type": "integer", "nullable": true },
+          "error": { "type": "string", "nullable": true }
+        }
+      },
+      "Error": { "type": "object", "properties": { "error": { "type": "string" } } },
+      "ValidationError": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string", "example": "payload does not match the definition" },
+          "errors": { "type": "array", "items": { "type": "string" }, "example": ["unknown input: Nope", "missing input: Points"] }
+        }
+      },
+      "StageError": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string", "example": "fetch-definition failed" },
+          "step": { "type": "string", "example": "fetch-definition" },
+          "detail": { "description": "Exit code, stderr and stdout tails, or per-package yak results" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Invalid input", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "ValidationFailed": {
+        "description": "Invalid input, or the payload doesn't match the definition's inputs",
+        "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/ValidationError" }, { "$ref": "#/components/schemas/Error" }] } } }
+      },
+      "Unauthorized": { "description": "Missing or invalid token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Forbidden": { "description": "Token has no sub, or the provider says the caller can't access the script", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "Not found (or not yours)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Conflict": { "description": "Batch is locked, full, or has no payloads", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "TooLarge": { "description": "Payload over 5 MB or batch over 200 MB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "StageFailed": {
+        "description": "A sandbox step failed, or the provider returned an unexpected error",
+        "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/StageError" }, { "$ref": "#/components/schemas/Error" }] } } }
+      }
+    }
+  }
+}

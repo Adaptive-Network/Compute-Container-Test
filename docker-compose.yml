@@ -1,0 +1,76 @@
+# Local stack: Postgres, Keycloak, the mock script provider, and a Tailscale Funnel sidecar
+# that publishes the provider (https://$TS_HOST) and Keycloak (https://$TS_HOST:8443).
+# Usage: cp .env.example .env, fill in the compose section, then `docker compose up -d`.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev}
+    ports: ["${PG_PORT:-5432}:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql.inc:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: start-dev --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: postgres
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-dev}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?set KC_ADMIN_PASSWORD in .env}
+      # Pin the issuer to the public URL so tokens verify the same way locally and through Funnel.
+      KC_HOSTNAME: https://${TS_HOST:?set TS_HOST in .env}:8443
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+    volumes:
+      - ./keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
+    ports: ["${KC_PORT:-8080}:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  provider:
+    image: node:24-alpine
+    working_dir: /app
+    command: ["node", "provider/index.ts"]
+    environment:
+      PROVIDER_SIGNING_KEY: ${PROVIDER_SIGNING_KEY:?set PROVIDER_SIGNING_KEY in .env}
+      PROVIDER_PUBLIC_URL: https://${TS_HOST}
+      PROVIDER_JWKS_URL: http://keycloak:8080/realms/rhino/protocol/openid-connect/certs
+      JWT_ISSUER: https://${TS_HOST}:8443/realms/rhino
+      JWT_AUDIENCE: rhino-api
+      SCRIPTS_DIR: /app/provider/scripts
+      # Mock callback receiver at /hooks/multisolve checks this against the firewall-added bearer.
+      CALLBACK_SECRET: ${CALLBACK_SECRET:-}
+    volumes:
+      - ./package.json:/app/package.json:ro
+      - ./provider:/app/provider:ro
+      - ./node_modules:/app/node_modules:ro
+    ports: ["${PROVIDER_PORT:-8787}:8787"]
+    depends_on: [keycloak]
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    hostname: rhino-dev
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_HOSTNAME: rhino-dev
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - tsstate:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    depends_on: [provider, keycloak]
+
+volumes:
+  pgdata:
+  tsstate:
