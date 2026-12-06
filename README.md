@@ -30,19 +30,19 @@ The full design is in [PLAN.md](PLAN.md).
 
 ## Setup
 
-1. **Install:** `npm install`, and `npm install --prefix web`
+1. **Install:** `pnpm install`, and `pnpm -C web install`. The repo uses **pnpm** (pinned in `packageManager`; `corepack enable` gets you the same version). Allowed dependency build scripts are listed under `pnpm.onlyBuiltDependencies` in each `package.json`.
 2. **Tailscale (one time):** in the admin console, turn on MagicDNS and HTTPS certificates, add the `funnel` node attribute in the tailnet policy, and create an auth key.
 3. **Env:** `cp .env.example .env`, then fill in:
    - `TS_AUTHKEY` and `TS_HOST` (`rhino-dev.<tailnet>.ts.net`)
    - `KC_ADMIN_PASSWORD` and `PROVIDER_SIGNING_KEY` (any random strings)
    - `CORE_HOUR_BILLING_TOKEN` and `RHINO_COMPUTE_KEY`
    - the `JWT_*`, `SCRIPT_PROVIDER_URL` and `DOWNLOAD_HOST` values, with your `TS_HOST` swapped in
-4. **Local stack:** `docker compose up -d`. If ports 5432, 8080 or 8787 are taken, set `PG_PORT`, `KC_PORT` or `PROVIDER_PORT`. Then create the UI's tables: `npm run db:migrate --prefix web` (Drizzle; reads `DATABASE_URL` from `.env`).
+4. **Local stack:** `docker compose up -d`. If ports 5432, 8080 or 8787 are taken, set `PG_PORT`, `KC_PORT` or `PROVIDER_PORT`. Then create the UI's tables: `pnpm -C web db:migrate` (Drizzle; reads `DATABASE_URL` from `.env`).
 5. **Scripts:** put definitions in `provider/scripts/{ScriptId}.gh` (or `.ghx`). A test definition is included as ScriptId `11111111-1111-4111-8111-111111111111`; it takes one text input, `Name`, and uses no third-party plugins.
 6. **Sandbox image:** run `vercel vcr login docker`, then `vercel vcr create rhino-base` once, then `vercel vcr build docker image rhino-base:noble --push -- --provenance=false`. Set `BASE_IMAGE` to match. The Vercel project name must be lowercase letters, digits and hyphens: the registry rejects names with dots or underscores ("invalid project slug").
 7. **Vercel:** `vercel link`, then `vercel env pull` (gives local dev the sandbox OIDC token), and add the API env vars from `.env.example` to the project.
 8. **Fetch script:** `vm/fetch-definition` is installed into the base in stage 1. If you change anything in `vm/` after building the base, bump `BASE_VERSION` and rebuild.
-9. **Run:** `npm run dev:local` (API on http://localhost:3000), then `npm run dev --prefix web` (UI on http://localhost:3100). The files in `vm/` are bundled when the API starts: after editing them, run `npm run embed-vm`.
+9. **Run:** `pnpm dev:local` (API on http://localhost:3000), then `pnpm -C web dev` (UI on http://localhost:3100). The files in `vm/` are bundled when the API starts: after editing them, run `pnpm embed-vm`.
 
 ## API
 
@@ -354,8 +354,8 @@ flowchart LR
     kc["keycloak :8080"]
     pg[("postgres :5432<br/>dbs: app (UI), keycloak")]
   end
-  dev["npm run dev:local<br/>API on :3000"]
-  web["npm run dev --prefix web<br/>UI on :3100"]
+  dev["pnpm dev:local<br/>API on :3000"]
+  web["pnpm -C web dev<br/>UI on :3100"]
 
   sbx -- "https://TS_HOST" --> ts
   vapi -- "https://TS_HOST:8443 (JWKS)" --> ts
@@ -370,17 +370,17 @@ flowchart LR
 
 ## Checks
 
-- `npm test` covers sandbox names, network policies and provider link signing.
-- `npm run typecheck` and `npm run typecheck --prefix web`
+- `pnpm test` covers sandbox names, network policies and provider link signing.
+- `pnpm typecheck` and `pnpm -C web typecheck`
 
 ## Changing the UI database
 
 The schema lives in `web/server/db/schema.ts` (Drizzle). After editing it:
 
 ```bash
-npm run db:generate --prefix web   # writes a SQL migration to web/server/db/migrations (review it, commit it)
-npm run db:migrate --prefix web    # applies pending migrations to DATABASE_URL
-npm run db:studio --prefix web     # optional: browse the data
+pnpm -C web db:generate   # writes a SQL migration to web/server/db/migrations (review it, commit it)
+pnpm -C web db:migrate    # applies pending migrations to DATABASE_URL
+pnpm -C web db:studio     # optional: browse the data
 ```
 - `gh-plugins --self-test` runs at the end of stage 1. Locally: `dotnet build vm/gh-plugins -p:GhIoPath="C:\Program Files\Rhino 8\Plug-ins\Grasshopper\GH_IO.dll"`.
 

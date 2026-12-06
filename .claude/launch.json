@@ -3,20 +3,18 @@
   "configurations": [
     {
       "name": "api",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "pnpm",
       "runtimeArgs": [
-        "run",
         "dev:local"
       ],
       "port": 3000
     },
     {
       "name": "web",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "pnpm",
       "runtimeArgs": [
-        "--prefix",
+        "-C",
         "web",
-        "run",
         "dev"
       ],
       "port": 3100

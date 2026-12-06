@@ -23,5 +23,12 @@
     "drizzle-kit": "^0.31.11",
     "typescript": "^6.0.3",
     "vue-tsc": "^3.4.0"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "vue-demi"
+    ]
   }
 }

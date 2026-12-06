@@ -4,14 +4,12 @@
   "type": "module",
   "scripts": {
     "embed-vm": "node scripts/embed-vm.mjs",
-    "predev": "npm run embed-vm",
-    "dev": "nitro dev",
-    "prebuild": "npm run embed-vm",
-    "build": "nitro build",
+    "dev": "pnpm embed-vm && nitro dev",
+    "build": "pnpm embed-vm && nitro build",
     "provider": "node --env-file=.env provider/index.ts",
-    "typecheck": "npm run embed-vm && tsc --noEmit",
+    "typecheck": "pnpm embed-vm && tsc --noEmit",
     "test": "node --test src/*.test.ts provider/*.test.ts",
-    "dev:local": "npm run embed-vm && node --env-file=.env --env-file-if-exists=.env.local node_modules/nitro/dist/cli/index.mjs dev --port 3000"
+    "dev:local": "pnpm embed-vm && node --env-file=.env --env-file-if-exists=.env.local node_modules/nitro/dist/cli/index.mjs dev --port 3000"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -25,5 +23,13 @@
     "@types/node": "^26.6.11",
     "rolldown": "^1.4.0",
     "typescript": "^7.0.2"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@swc/core",
+      "cbor-extract",
+      "esbuild"
+    ]
   }
 }

@@ -1,5 +1,5 @@
-// Drizzle schema: the source of truth for the UI's Postgres. Change it, then `npm run db:generate` writes a
-// migration into server/db/migrations and `npm run db:migrate` applies it. The API has no database.
+// Drizzle schema: the source of truth for the UI's Postgres. Change it, then `pnpm db:generate` writes a
+// migration into server/db/migrations and `pnpm db:migrate` applies it. The API has no database.
 import { sql } from "drizzle-orm";
 import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { Pkg, Plugin } from "../../../src/events";

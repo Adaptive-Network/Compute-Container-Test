@@ -8,7 +8,7 @@
   "servers": [
     {
       "url": "http://localhost:3000",
-      "description": "Local (npm run dev)"
+      "description": "Local (pnpm dev:local)"
     },
     {
       "url": "https://{deployment}",
