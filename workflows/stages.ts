@@ -1,117 +1,284 @@
-// Durable workflows for the long-running stages. Workflow bodies only orchestrate; all I/O happens in steps.
-import { sleep } from "workflow";
-import { sql } from "../src/db.ts";
+// Durable workflows: one per API operation. Workflow bodies only orchestrate; all I/O happens in steps.
+// Every run writes RunEvents (src/events.ts) to its stream, served as SSE at GET /runs/:runId/events, and
+// returns an outcome ({ status: "succeeded" | "failed", ... }) instead of throwing, so callers always get a body.
+import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
+import type { BaseOutcome, Failure, ImageOutcome, Pkg, RunEvent, ScriptOutcome, SolveOutcome, SolveTimings } from "../src/events.ts";
+import { runName } from "../src/names.ts";
 import * as S from "../src/sandbox.ts";
 
-type Done = { done: true; exitCode: number; stdout: string; stderr: string };
+type LogSource = Extract<RunEvent, { type: "Log" }>["source"];
+type Done = { exitCode: number; stdout: string; stderr: string };
 
-async function waitForCommand(name: string, cmdId: string): Promise<Done> {
-  for (;;) {
-    const s = await checkCommand(name, cmdId);
-    if (s.done) return s;
-    await sleep("15s");
+// ---- shared steps ------------------------------------------------------------------
+
+async function emit(...events: RunEvent[]) {
+  "use step";
+  const writer = getWritable<RunEvent>().getWriter();
+  try {
+    for (const e of events) await writer.write(e);
+  } finally {
+    writer.releaseLock();
   }
 }
 
-// ---- Stage 1 -------------------------------------------------------------------
-
-export async function baseBuild(runId: string) {
-  "use workflow";
-  const { name, cmdId } = await startBaseStep(runId);
-  const res = await waitForCommand(name, cmdId);
-  await finishBaseStep(runId, name, res);
-  return { ok: res.exitCode === 0 };
+/** Ends the stream so SSE clients see the end of the run. */
+async function closeStream() {
+  "use step";
+  await getWritable().close();
 }
 
-async function startBaseStep(runId: string) {
+/** Turns a failed script/command into a non-retryable error: re-running it won't change the result. */
+function fatal(e: unknown): never {
+  if (e instanceof S.StageError) throw new FatalError(`${e.step} failed: ${JSON.stringify(e.detail)}`);
+  throw e;
+}
+
+function failure(e: unknown): Failure {
+  return { status: "failed", error: e instanceof Error ? e.message : String(e) };
+}
+
+/** One poll: command status, then any new log lines (read after the status, so the final lines are included). */
+async function pollCommand(name: string, cmdId: string, logPath: string, source: LogSource, offset: number) {
+  "use step";
+  const status = await S.commandStatus(name, cmdId);
+  const log = await S.readLog(name, logPath, offset);
+  if (log.lines.length) await emit(...log.lines.map((line) => ({ type: "Log" as const, timestamp: Date.now(), source, line })));
+  return { ...status, offset: log.offset };
+}
+
+/** Waits for a detached command, forwarding its log as it goes. Backs off from 2 s to 15 s between polls;
+ *  while sleeping the workflow is suspended, so long commands cost nothing and hold no request open. */
+async function waitForCommand(name: string, cmdId: string, logPath: string, source: LogSource, from = 0): Promise<Done> {
+  let offset = from;
+  let delay = 2;
+  for (;;) {
+    const s = await pollCommand(name, cmdId, logPath, source, offset);
+    offset = s.offset;
+    if (s.done) return s;
+    await sleep(`${delay}s`);
+    delay = Math.min(delay * 2, 15);
+  }
+}
+
+async function finishStageStep(name: string, ok: boolean) {
+  "use step";
+  await S.finishStage(name, ok);
+}
+
+// ---- Stage 1: base -----------------------------------------------------------------
+
+export async function baseBuild(): Promise<BaseOutcome> {
+  "use workflow";
+  const started = Date.now();
+  let name: string | undefined;
+  try {
+    await emit({ type: "StageStarted", timestamp: started, step: "base" });
+    const base = await startBaseStep();
+    name = base.name;
+    const res = await waitForCommand(base.name, base.cmdId, S.LOGS.install, "install");
+    if (res.exitCode !== 0) throw new Error(`install.sh exited with ${res.exitCode}: ${S.tail(res.stderr || res.stdout, 2000)}`);
+    await finishStageStep(base.name, true);
+    await emit({ type: "StageFinished", timestamp: Date.now(), step: "base", durationMs: Date.now() - started });
+    return { status: "succeeded", base: base.name };
+  } catch (e) {
+    if (name) await finishStageStep(name, false);
+    const f = failure(e);
+    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
+    return f;
+  } finally {
+    await closeStream();
+  }
+}
+
+async function startBaseStep() {
   "use step";
   const started = await S.startBase();
-  await sql`update runs set sandbox = ${started.name}, cmd_id = ${started.cmdId} where id = ${runId}`;
+  await emit({ type: "SandboxReady", timestamp: Date.now(), sandbox: started.name });
   return started;
 }
 
-async function checkCommand(name: string, cmdId: string) {
-  "use step";
-  return S.commandStatus(name, cmdId);
-}
+// ---- Stage 2: script ---------------------------------------------------------------
 
-async function finishBaseStep(runId: string, name: string, res: Done) {
-  "use step";
-  const ok = res.exitCode === 0;
-  if (!ok) console.error(`[base ${runId}] install failed (exit ${res.exitCode}):
-${res.stderr || res.stdout}`);
-  await S.finishStage(name, ok);
-  await sql`update runs set status = ${ok ? "completed" : "failed"}, error = ${ok ? null : res.stderr || res.stdout} where id = ${runId}`;
-}
-
-// ---- Stages 4 + 5: multisolve --------------------------------------------------------
-
-export async function multisolve(runId: string, batchId: string) {
+/** The stage sandbox is created by the route (it carries the caller's JWT in its network policy). */
+export async function scriptBuild(scriptId: string, name: string): Promise<ScriptOutcome> {
   "use workflow";
-  const name = `batch-${batchId}`;
+  const started = Date.now();
   try {
-    const cmdId = await bootBatch(runId, batchId, name);
-    await waitForCommand(name, cmdId);
-    const summary = await collectStep(runId, batchId, name);
-    await callbackStep(batchId, name, summary);
-    await stopStep(name);
-    return summary;
+    await emit({ type: "StageStarted", timestamp: started, step: "script" });
+    const fetched = await fetchDefinitionStep(name, scriptId);
+    const plugins = await listPluginsStep(name, fetched.path);
+    await finishStageStep(name, true);
+    await emit({ type: "StageFinished", timestamp: Date.now(), step: "script", durationMs: Date.now() - started });
+    return { status: "succeeded", ScriptId: scriptId, ...fetched, plugins };
   } catch (e) {
-    await failStep(runId, batchId, name, String(e));
-    throw e;
+    await finishStageStep(name, false);
+    const f = failure(e);
+    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
+    return f;
+  } finally {
+    await closeStream();
   }
 }
 
-async function bootBatch(runId: string, batchId: string, name: string) {
+async function fetchDefinitionStep(name: string, scriptId: string) {
   "use step";
-  const [batch] = await sql`select b.image_key, s.path from batches b join images i on i.key = b.image_key
-    join scripts s on s.script_id = i.script_id where b.id = ${batchId}`;
-  const payloads = await sql`select n, payload from batch_payloads where batch_id = ${batchId} order by n`;
-  await sql`update runs set compute_started_at = now() where id = ${runId}`;
-  const cmdId = await S.startBatch(name, batch.image_key, batch.path, payloads.map((p) => ({ n: p.n, values: p.payload.values })));
-  await sql`update runs set sandbox = ${name}, cmd_id = ${cmdId} where id = ${runId}`;
+  try {
+    const fetched = await S.fetchDefinition(name, scriptId);
+    await emit({ type: "Log", timestamp: Date.now(), source: "script", line: `downloaded ${fetched.bytes} bytes, sha256 ${fetched.sha256}` });
+    return fetched;
+  } catch (e) {
+    fatal(e);
+  }
+}
+
+async function listPluginsStep(name: string, path: string) {
+  "use step";
+  try {
+    const plugins = await S.listPlugins(name, path);
+    await emit({ type: "Log", timestamp: Date.now(), source: "script", line: `plugins: ${plugins.map((p) => `${p.name}@${p.version}`).join(", ") || "none"}` });
+    return plugins;
+  } catch (e) {
+    fatal(e);
+  }
+}
+
+// ---- Stage 3: plugins (the template) ---------------------------------------------------
+
+/** `name` is the image key (s3-{ScriptId}-{pluginsHash}), computed by the route. */
+export async function imageBuild(scriptId: string, pkgs: Pkg[], name: string): Promise<ImageOutcome> {
+  "use workflow";
+  const started = Date.now();
+  try {
+    await emit({ type: "StageStarted", timestamp: started, step: "plugins" });
+    await createImageStep(scriptId, pkgs);
+    for (const pkg of pkgs) await installPackageStep(name, pkg);
+    await finishStageStep(name, true);
+    await emit({ type: "StageFinished", timestamp: Date.now(), step: "plugins", durationMs: Date.now() - started });
+    return { status: "succeeded", imageKey: name, packages: pkgs };
+  } catch (e) {
+    await finishStageStep(name, false);
+    const f = failure(e);
+    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
+    return f;
+  } finally {
+    await closeStream();
+  }
+}
+
+async function createImageStep(scriptId: string, pkgs: Pkg[]) {
+  "use step";
+  const name = await S.createImageStage(scriptId, pkgs);
+  await emit({ type: "SandboxReady", timestamp: Date.now(), sandbox: name });
+}
+
+async function installPackageStep(name: string, pkg: Pkg) {
+  "use step";
+  try {
+    const output = await S.installPackage(name, pkg);
+    await emit(...output.split("\n").filter((l) => l.trim()).map((line) => ({ type: "Log" as const, timestamp: Date.now(), source: "yak" as const, line })));
+  } catch (e) {
+    fatal(e);
+  }
+}
+
+// ---- Stage 4: solve ------------------------------------------------------------------
+
+/** One solve in a fresh sandbox booted from the template. `payload` is the caller's raw JSON, never parsed here. */
+export async function solve(imageKey: string, payload: string): Promise<SolveOutcome> {
+  "use workflow";
+  const queuedAt = Date.now();
+  const name = runName(getWorkflowMetadata().workflowRunId);
+  let sandboxReadyAt: number | null = null;
+  let rhino: { startedAt: number; readyAt: number; logOffset: number } | null = null;
+  let computeEndedAt: number | null = null;
+
+  const timings = (): Partial<SolveTimings> => ({
+    sandboxBootMs: sandboxReadyAt && sandboxReadyAt - queuedAt,
+    rhinoStartupMs: rhino && rhino.readyAt - rhino.startedAt,
+    totalMs: Date.now() - queuedAt,
+  });
+  const window = () => ({
+    computeStartedAt: rhino ? new Date(rhino.startedAt).toISOString() : null,
+    computeEndedAt: computeEndedAt ? new Date(computeEndedAt).toISOString() : null,
+  });
+
+  try {
+    const scriptPath = await createRunStep(name, imageKey);
+    sandboxReadyAt = Date.now();
+    rhino = await startComputeStep(name);
+    const cmdId = await launchSolveStep(name, scriptPath, payload);
+    const res = await waitForCommand(name, cmdId, S.LOGS.compute, "compute", rhino.logOffset);
+    const collected = await collectStep(name, res);
+    computeEndedAt = Date.now();
+    if (!collected.ok) return { status: "failed", step: "solve", error: collected.error, timings: { ...timings(), solveMs: collected.solveMs }, ...window() };
+    const t: SolveTimings = { sandboxBootMs: sandboxReadyAt - queuedAt, rhinoStartupMs: rhino.readyAt - rhino.startedAt, solveMs: collected.solveMs, totalMs: Date.now() - queuedAt };
+    return { status: "succeeded", result: collected.result, timings: t, ...window() };
+  } catch (e) {
+    computeEndedAt ??= rhino ? Date.now() : null;
+    const f = failure(e);
+    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
+    return { ...f, timings: timings(), ...window() };
+  } finally {
+    await stopRunStep(name);
+    await closeStream();
+  }
+}
+
+async function createRunStep(name: string, imageKey: string) {
+  "use step";
+  try {
+    const path = await S.createRun(name, imageKey);
+    await emit({ type: "SandboxReady", timestamp: Date.now(), sandbox: name });
+    return path;
+  } catch (e) {
+    fatal(e);
+  }
+}
+
+/** Times Rhino startup from outside the VM: launch → healthcheck passing. */
+async function startComputeStep(name: string) {
+  "use step";
+  const startedAt = Date.now();
+  await emit({ type: "RhinoStarting", timestamp: startedAt });
+  try {
+    await S.launchCompute(name);
+    await S.waitHealthy(name);
+  } catch (e) {
+    const log = await S.readLog(name, S.LOGS.compute, 0).catch(() => ({ lines: [] as string[] }));
+    if (log.lines.length) await emit(...log.lines.slice(-50).map((line) => ({ type: "Log" as const, timestamp: Date.now(), source: "compute" as const, line })));
+    fatal(e);
+  }
+  const readyAt = Date.now();
+  // Forward Compute's startup output before RhinoReady, and hand the offset on so the solve doesn't resend it.
+  const log = await S.readLog(name, S.LOGS.compute, 0);
+  if (log.lines.length) await emit(...log.lines.map((line) => ({ type: "Log" as const, timestamp: readyAt, source: "compute" as const, line })));
+  await emit({ type: "RhinoReady", timestamp: readyAt, startupMs: readyAt - startedAt });
+  return { startedAt, readyAt, logOffset: log.offset };
+}
+
+async function launchSolveStep(name: string, scriptPath: string, payload: string) {
+  "use step";
+  const cmdId = await S.launchSolve(name, scriptPath, payload);
+  await emit({ type: "SolveStarted", timestamp: Date.now() });
   return cmdId;
 }
 
-async function collectStep(runId: string, batchId: string, name: string) {
+async function collectStep(name: string, res: Done) {
   "use step";
-  const rows = await sql`select n from batch_payloads where batch_id = ${batchId} order by n`;
-  const results = await S.collectBatch(name, rows.map((r) => r.n));
-  for (const r of results) {
-    await sql`update batch_payloads set status = ${r.ok ? "succeeded" : "failed"}, result = ${r.result === null ? null : sql.json(r.result as never)},
-      error = ${r.error}, duration_ms = ${r.durationMs} where batch_id = ${batchId} and n = ${r.n}`;
+  // solve-one.sh prints the /grasshopper call's duration (ms) on its last stdout line.
+  const solveMs = Number(res.stdout.trim().split("\n").at(-1)) || null;
+  const out = await S.readResult(name);
+  await S.stopCompute(name).catch(() => {});
+  if (res.exitCode === 0 && out.ok) {
+    await emit({ type: "SolveFinished", timestamp: Date.now(), durationMs: solveMs ?? 0 });
+    return { ok: true as const, result: out.result, solveMs };
   }
-  const failed = results.filter((r) => !r.ok).length;
-  const status = failed ? "completed_with_errors" : "completed";
-  const [run] = await sql`update runs set compute_ended_at = now(), status = 'completed' where id = ${runId}
-    returning extract(epoch from (compute_ended_at - compute_started_at)) * 1000 as ms`;
-  const [b] = await sql`update batches set status = ${status} where id = ${batchId}
-    returning (select script_id from images where key = batches.image_key) as script_id`;
-  return {
-    event: "batch.completed", batchId, ScriptId: b.script_id as string, status,
-    total: results.length, succeeded: results.length - failed, failed, durationMs: Math.round(Number(run.ms)),
-  };
+  const error = S.tail(res.stderr.trim() || (out.ok ? JSON.stringify(out.result) : out.body) || `solve-one.sh exited with ${res.exitCode}`, 2000);
+  await emit({ type: "SolveFailed", timestamp: Date.now(), error });
+  return { ok: false as const, error, solveMs };
 }
 
-async function callbackStep(batchId: string, name: string, summary: object) {
+async function stopRunStep(name: string) {
   "use step";
-  if (!process.env.CALLBACK_URL) return;
-  const delivery = await S.sendCallback(name, batchId, summary);
-  await sql`update batches set callback = ${sql.json(delivery)} where id = ${batchId}`;
-}
-
-async function stopStep(name: string) {
-  "use step";
-  await (await S.getBox(name)).stop();
-}
-
-async function failStep(runId: string, batchId: string, name: string, error: string) {
-  "use step";
-  await sql`update runs set status = 'failed', error = ${error}, compute_ended_at = coalesce(compute_ended_at, now()) where id = ${runId}`;
-  await sql`update batches set status = 'failed' where id = ${batchId}`;
-  if (process.env.CALLBACK_URL) {
-    const delivery = await S.sendCallback(name, batchId, { event: "batch.failed", batchId, status: "failed" }).catch(() => ({ status: "failed", lastStatusCode: null }));
-    await sql`update batches set callback = ${sql.json(delivery)} where id = ${batchId}`;
-  }
-  await S.getBox(name).then((b) => b.stop()).catch(() => {});
+  await S.stopRun(name);
 }

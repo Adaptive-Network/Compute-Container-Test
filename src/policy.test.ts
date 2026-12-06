@@ -6,7 +6,7 @@ const ID = "3F2B8C1E-0000-4000-8000-000000000001";
 
 test("stage names are lowercase, valid and within 128 chars", () => {
   const pkgs = [{ name: "Pufferfish", version: "3.0.0" }];
-  for (const n of [P.names.base("v1"), P.names.script(ID), P.names.image(ID, pkgs)]) {
+  for (const n of [P.names.base("v1"), P.names.script(ID), P.names.image(ID, pkgs), P.names.run("wrun_01ABC")]) {
     assert.match(n, /^[a-z0-9_-]+$/);
     assert.ok(n.length <= 128);
   }
@@ -34,10 +34,8 @@ test("solve policy is deny-all with no hosts, allow-list otherwise", () => {
   assert.deepEqual(P.solvePolicy(["license.mcneel.com"]), { allow: { "license.mcneel.com": [] } });
 });
 
-test("callback policy only allows the callback host, with the secret", () => {
-  assert.deepEqual(P.callbackPolicy("https://app.example.com/hooks/x", "s3cret"), {
-    allow: { "app.example.com": [{ transform: [{ headers: { Authorization: "Bearer s3cret" } }] }] },
-  });
+test("plugins policy only allows the Yak hosts", () => {
+  assert.deepEqual(Object.keys((P.pluginsPolicy() as { allow: object }).allow), P.YAK_HOSTS);
 });
 
 test("hosts() splits and trims", () => {
@@ -45,15 +43,14 @@ test("hosts() splits and trims", () => {
   assert.deepEqual(P.hosts(undefined), []);
 });
 
-test("payload validation reports every problem", () => {
-  const io = { Inputs: [{ Name: "Radius", AtLeast: 1, AtMost: 1 }, { Name: "Points", AtLeast: 1, AtMost: 2147483647 }, { Name: "Optional", AtLeast: 0, AtMost: 1 }] };
-  const tree = (n: number) => ({ "{0}": Array.from({ length: n }, () => ({ type: "System.Double", data: "1" })) });
+test("scriptIdOf reads the ScriptId back out of an image key", () => {
+  const key = P.names.image(ID, [{ name: "A", version: "1" }]);
+  assert.equal(P.scriptIdOf(key), ID.toLowerCase());
+  assert.equal(P.scriptIdOf("s2-" + ID), null);
+  assert.equal(P.scriptIdOf("s3-not-a-guid-abcdefabcdef"), null);
+  assert.equal(P.scriptIdOf(42), null);
+});
 
-  assert.deepEqual(P.validatePayload(io, { values: [{ ParamName: "Radius", InnerTree: tree(1) }, { ParamName: "Points", InnerTree: tree(5) }] }), []);
-  assert.deepEqual(P.validatePayload(io, {}), ["payload.values must be an array"]);
-  assert.deepEqual(P.validatePayload(io, { values: [{ ParamName: "Radius", InnerTree: tree(2) }, { ParamName: "Nope", InnerTree: tree(1) }] }), [
-    "Radius: allows at most 1 item(s), got 2",
-    "unknown input: Nope",
-    "missing input: Points",
-  ]);
+test("run names are valid sandbox names", () => {
+  assert.match(P.names.run("wrun_01M93W5WVJMYP78ZABJX4FBFBC"), /^[a-z0-9_-]+$/);
 });

@@ -1,21 +1,23 @@
-// Calls the Hono API through the /api proxy with the signed-in user's token, and keeps the
-// state the screens share (current script, images, chosen image, batch, recent runs).
+// Calls this app's server routes (server/api/**) with the signed-in user's token, and keeps the state the
+// screens share (current script, chosen template, batch). The server routes own Postgres and call the Hono API.
+import type { RunEvent } from "../../../src/events";
+
+export type { RunEvent };
 export type Plugin = { name: string | null; version: string | null; author: string | null; id: string | null };
 export type Package = { name: string; version: string };
-export type IoInput = { Name: string; ParamType: string; AtLeast: number; AtMost: number; Description?: string; Default?: GhValue | null };
-export type Io = { Inputs: IoInput[]; Outputs: { Name: string; ParamType: string }[]; Warnings?: unknown[]; Errors?: unknown[] };
 export type GhItem = { type: string; data: string };
 export type GhValue = { ParamName: string; InnerTree: Record<string, GhItem[]> };
-export type Image = { imageKey: string; packages: Package[]; io: Io; createdAt?: string };
-export type Script = { ScriptId: string; path: string; bytes: number; sha256: string; plugins: Plugin[] };
+export type Image = { imageKey: string; packages: Package[]; createdAt?: string };
+export type Script = { ScriptId: string; bytes: number; sha256: string; plugins: Plugin[] };
 export type Run = {
-  runId: string; kind: string; status: string; workflowStatus: string | null; imageKey: string | null; vcpus: number;
-  computeStartedAt: string | null; computeEndedAt: string | null; runtimeMs: number | null; error: string | null;
+  run_id: string; kind: "base" | "script" | "image" | "solve"; status: "running" | "succeeded" | "failed"; error: string | null;
+  script_id: string | null; image_key: string | null; batch_id: string | null; n: number | null;
+  sandbox_boot_ms: number | null; rhino_startup_ms: number | null; solve_ms: number | null; total_ms: number | null;
+  compute_started_at: string | null; compute_ended_at: string | null; created_at: string; finished_at: string | null; hasResult: boolean;
 };
 export type Batch = {
-  batchId: string; imageKey: string; status: string; runId: string | null;
-  callback: { status: string; lastStatusCode: number | null } | null;
-  payloads: { payloadId: number; status: string; error: string | null; durationMs: number | null; preview: string | null }[];
+  batchId: string; imageKey: string; status: string; concurrency: number;
+  payloads: { payloadId: number; status: string; runId: string | null; error: string | null; durationMs: number | null; preview: string | null }[];
 };
 
 export class ApiError extends Error {
@@ -34,10 +36,14 @@ export function useApi() {
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
     if (opts.text && res.ok) return (await res.text()) as T;
+    if (res.status === 204) return null as T;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const details = Array.isArray(data.errors) ? data.errors : data.detail ? [typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail, null, 2)] : [];
-      throw new ApiError(data.error || `HTTP ${res.status}`, res.status, details);
+      // Nitro errors carry the API's body (error, step, detail) in `data`.
+      const inner = data.data ?? {};
+      const detail = inner.detail ?? data.detail;
+      const details = detail ? [typeof detail === "string" ? detail : JSON.stringify(detail, null, 2)] : [];
+      throw new ApiError(inner.error || data.statusMessage || data.message || `HTTP ${res.status}`, res.status, details);
     }
     return data as T;
   }
@@ -59,18 +65,17 @@ export function useWorkspace() {
       scriptId: (saved.scriptId as string) ?? (useRuntimeConfig().public.defaultScriptId as string),
       imageKey: (saved.imageKey as string) ?? "",
       batchId: (saved.batchId as string) ?? "",
-      runs: (saved.runs as { runId: string; kind: string; at: string }[]) ?? [],
+      // In-flight pipeline runs, so a reload can reattach to them.
+      baseRunId: (saved.baseRunId as string) ?? "",
+      scriptRunId: (saved.scriptRunId as string) ?? "",
+      imageRunId: (saved.imageRunId as string) ?? "",
     };
   });
   watch(ws, (v) => localStorage.setItem("rhino-workspace", JSON.stringify(v)), { deep: true });
-
-  const rememberRun = (runId: string, kind: string) => {
-    ws.value.runs = [{ runId, kind, at: new Date().toISOString() }, ...ws.value.runs.filter((r) => r.runId !== runId)].slice(0, 20);
-  };
-  return { ws, rememberRun };
+  return { ws };
 }
 
-/** Images built for the current script; shared by the pipeline and solve screens. */
+/** Templates (stage-3 images) built for the current script; shared by the pipeline, solve and batch screens. */
 export function useImages() {
   const { api } = useApi();
   const { ws } = useWorkspace();

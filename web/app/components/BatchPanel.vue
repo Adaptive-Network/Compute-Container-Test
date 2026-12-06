@@ -1,25 +1,24 @@
 <script setup lang="ts">
 import type { Batch } from "~/composables/useApi";
 
+// A batch is a list of payloads, each solved in its own sandbox, `concurrency` at a time. The UI's server stores
+// payloads and results; polling GET /api/batches/:id stores finished solves and starts the next ones.
 const { api } = useApi();
-const { ws, rememberRun } = useWorkspace();
+const { ws } = useWorkspace();
 const { images, refresh: refreshImages } = useImages();
 const onError = useErrorToast();
 const toast = useToast();
 
 const batch = ref<Batch | null>(null);
 const busy = ref("");
+const concurrency = ref(4);
 const results = ref<Record<number, { outputs: { name: string; items: string[] }[]; error: string | null }>>({});
+const openRun = ref("");
 let timer: ReturnType<typeof setInterval> | undefined;
 
-// ---- payload form (its own values, separate from the Solve tab)
-const form = useState<Record<string, string>>("batchForm", () => ({}));
-const vary = ref<string>("none");
-const image = computed(() => images.value.find((i) => i.imageKey === (batch.value?.imageKey ?? ws.value.imageKey)) ?? null);
-const varyItems = computed(() => [{ label: "Nothing (one payload)", value: "none" }, ...(image.value?.io.Inputs ?? []).map((i) => ({ label: i.Name, value: i.Name }))]);
-const varyLines = computed(() => (vary.value === "none" ? [] : (form.value[vary.value] ?? "").split("\n").filter((l) => l.trim() !== "")));
-const addCount = computed(() => (vary.value === "none" ? 1 : varyLines.value.length));
-const progress = ref(0);
+const text = useState("batchPayloads", () => `[${EXAMPLE_PAYLOAD}]`);
+const parsed = computed(() => parsePayloads(text.value));
+const addCount = computed(() => ("payloads" in parsed.value ? parsed.value.payloads.length : 0));
 
 async function load() {
   if (!ws.value.batchId) return;
@@ -53,27 +52,18 @@ async function act(name: string, fn: () => Promise<void>) {
 
 const create = () =>
   act("create", async () => {
-    const { batchId } = await api<{ batchId: string }>("/batches", { body: { imageKey: ws.value.imageKey } });
+    const { batchId } = await api<{ batchId: string }>("/batches", { body: { imageKey: ws.value.imageKey, concurrency: concurrency.value } });
     ws.value.batchId = batchId;
     results.value = {};
     await load();
   });
 
-/** Adds one payload, or one per line of the "vary" input with the other inputs unchanged. */
 const addPayloads = () =>
   act("add", async () => {
-    const io = image.value!.io;
-    const forms = vary.value === "none" ? [form.value] : varyLines.value.map((line) => ({ ...form.value, [vary.value]: line }));
-    progress.value = 0;
-    try {
-      for (const f of forms) {
-        await api(`/batches/${ws.value.batchId}/payloads`, { body: { payload: { values: toValues(io, f) } } });
-        progress.value++;
-      }
-      toast.add({ title: `Added ${forms.length} payload${forms.length === 1 ? "" : "s"}`, color: "success", icon: "i-lucide-circle-check" });
-    } finally {
-      await load();
-    }
+    if (!("payloads" in parsed.value)) return;
+    const { payloadIds } = await api<{ payloadIds: number[] }>(`/batches/${ws.value.batchId}/payloads`, { body: { payloads: parsed.value.payloads } });
+    toast.add({ title: `Added ${payloadIds.length} payload${payloadIds.length === 1 ? "" : "s"}`, color: "success", icon: "i-lucide-circle-check" });
+    await load();
   });
 
 const remove = (n: number) =>
@@ -84,8 +74,7 @@ const remove = (n: number) =>
 
 const start = () =>
   act("start", async () => {
-    const { runId } = await api<{ runId: string }>(`/batches/${ws.value.batchId}/multisolve`, { method: "POST" });
-    rememberRun(runId, "multisolve");
+    await api(`/batches/${ws.value.batchId}/start`, { method: "POST" });
     await load();
     startPolling();
   });
@@ -99,7 +88,7 @@ const showResult = (n: number) =>
 const showAllResults = () =>
   act("results", async () => {
     for (const p of batch.value?.payloads ?? []) {
-      if (p.status === "pending" || results.value[p.payloadId]) continue;
+      if (p.status === "pending" || p.status === "running" || results.value[p.payloadId]) continue;
       const r = await api<{ result: unknown; error: string | null }>(`/batches/${ws.value.batchId}/results/${p.payloadId}`);
       results.value[p.payloadId] = { outputs: readOutputs(r.result), error: r.error };
     }
@@ -109,6 +98,7 @@ function newBatch() {
   ws.value.batchId = "";
   batch.value = null;
   results.value = {};
+  openRun.value = "";
 }
 
 watch(
@@ -120,15 +110,17 @@ watch(
   },
   { immediate: true },
 );
-watch(image, (img) => {
-  if (img && vary.value !== "none" && !img.io.Inputs.some((i) => i.Name === vary.value)) vary.value = "none";
-});
 onMounted(() => refreshImages().catch(() => {}));
 onUnmounted(stopPolling);
 
 const counts = computed(() => {
   const p = batch.value?.payloads ?? [];
-  return { total: p.length, ok: p.filter((x) => x.status === "succeeded").length, failed: p.filter((x) => x.status === "failed").length };
+  return {
+    total: p.length,
+    running: p.filter((x) => x.status === "running").length,
+    ok: p.filter((x) => x.status === "succeeded").length,
+    failed: p.filter((x) => x.status === "failed").length,
+  };
 });
 const isOpen = computed(() => batch.value?.status === "open");
 </script>
@@ -140,10 +132,11 @@ const isOpen = computed(() => batch.value?.status === "open");
         <div class="min-w-0 flex-1">
           <h2 class="font-semibold">New batch</h2>
           <p class="text-sm text-muted">
-            Collect payloads, then solve them all in one sandbox. Uses the selected image
+            Collect payloads, then solve each one in its own sandbox, a few at a time. Uses the selected template
             <code v-if="ws.imageKey" class="text-xs">{{ ws.imageKey }}</code><span v-else>(choose one on the Pipeline tab)</span>.
           </p>
         </div>
+        <UFormField label="Concurrency" class="w-28"><UInputNumber v-model="concurrency" :min="1" :max="20" /></UFormField>
         <UButton icon="i-lucide-plus" label="Create batch" :disabled="!ws.imageKey" :loading="busy === 'create'" @click="create" />
       </div>
     </UCard>
@@ -157,18 +150,12 @@ const isOpen = computed(() => batch.value?.status === "open");
             <UBadge v-if="!isOpen && batch" color="neutral" variant="soft" icon="i-lucide-lock" class="ml-auto">Locked</UBadge>
           </div>
         </template>
-        <p v-if="!image" class="text-sm text-muted">
-          This batch's image isn't in the current script's image list. Select its script on the Pipeline tab to edit payloads.
-        </p>
-        <fieldset v-else :disabled="!isOpen" class="space-y-4" :class="isOpen ? '' : 'opacity-60'">
-          <InputsForm v-model="form" :io="image.io" :vary="vary === 'none' ? undefined : vary" />
-          <UFormField label="Vary" help="Pick an input to add one payload per line of it; the other inputs stay the same.">
-            <USelect v-model="vary" :items="varyItems" class="w-full" />
-          </UFormField>
+        <fieldset :disabled="!isOpen" class="space-y-4" :class="isOpen ? '' : 'opacity-60'">
+          <PayloadEditor v-model="text" batch />
           <UButton
             block
             icon="i-lucide-list-plus"
-            :label="busy === 'add' ? `Adding ${progress + 1} of ${addCount}…` : addCount === 1 ? 'Add payload' : `Add ${addCount} payloads`"
+            :label="addCount === 1 ? 'Add payload' : `Add ${addCount} payloads`"
             :disabled="!isOpen || addCount === 0"
             :loading="busy === 'add'"
             @click="addPayloads"
@@ -192,7 +179,7 @@ const isOpen = computed(() => batch.value?.status === "open");
 
         <div v-if="batch" class="space-y-4">
           <div class="flex flex-wrap items-center gap-2">
-            <UButton icon="i-lucide-rocket" label="Run multisolve" :disabled="!isOpen || !counts.total" :loading="busy === 'start'" @click="start" />
+            <UButton icon="i-lucide-rocket" label="Start batch" :disabled="!isOpen || !counts.total" :loading="busy === 'start'" @click="start" />
             <UButton
               v-if="counts.ok + counts.failed > 0"
               icon="i-lucide-eye"
@@ -202,10 +189,9 @@ const isOpen = computed(() => batch.value?.status === "open");
               :loading="busy === 'results'"
               @click="showAllResults"
             />
-            <span class="text-sm text-muted tabular-nums">{{ counts.total }} payload(s) · {{ counts.ok }} ok · {{ counts.failed }} failed</span>
-            <UBadge v-if="batch.callback" class="ml-auto" :color="statusColor(batch.callback.status)" variant="subtle" icon="i-lucide-webhook">
-              callback {{ batch.callback.status }} ({{ batch.callback.lastStatusCode ?? "no response" }})
-            </UBadge>
+            <span class="text-sm text-muted tabular-nums">
+              {{ counts.total }} payload(s) · {{ counts.running }} running (max {{ batch.concurrency }}) · {{ counts.ok }} ok · {{ counts.failed }} failed
+            </span>
           </div>
 
           <div class="overflow-x-auto rounded-lg border border-default">
@@ -224,7 +210,10 @@ const isOpen = computed(() => batch.value?.status === "open");
                 <tr v-for="p in batch.payloads" :key="p.payloadId">
                   <td class="px-3 py-2 tabular-nums text-muted">{{ p.payloadId }}</td>
                   <td class="max-w-56 truncate px-3 py-2 font-mono text-xs" :title="p.preview ?? ''">{{ p.preview || "—" }}</td>
-                  <td class="px-3 py-2"><UBadge :color="statusColor(p.status)" variant="subtle" class="capitalize">{{ p.status }}</UBadge></td>
+                  <td class="px-3 py-2">
+                    <UBadge :color="statusColor(p.status)" variant="subtle" class="capitalize">{{ p.status }}</UBadge>
+                    <UButton v-if="p.runId" size="xs" variant="link" color="neutral" label="events" @click="openRun = p.runId" />
+                  </td>
                   <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ p.durationMs == null ? "—" : `${p.durationMs} ms` }}</td>
                   <td class="px-3 py-2">
                     <template v-if="results[p.payloadId]">
@@ -233,7 +222,7 @@ const isOpen = computed(() => batch.value?.status === "open");
                         <span class="text-muted">{{ o.name }}:</span> <code>{{ o.items.join(", ") }}</code>
                       </span>
                     </template>
-                    <UButton v-else-if="p.status !== 'pending'" size="xs" variant="link" label="Show" :loading="busy === `result-${p.payloadId}`" @click="showResult(p.payloadId)" />
+                    <UButton v-else-if="p.status === 'succeeded' || p.status === 'failed'" size="xs" variant="link" label="Show" :loading="busy === `result-${p.payloadId}`" @click="showResult(p.payloadId)" />
                     <span v-else class="text-muted">—</span>
                   </td>
                   <td v-if="isOpen" class="px-1">
@@ -255,7 +244,7 @@ const isOpen = computed(() => batch.value?.status === "open");
             </table>
           </div>
 
-          <RunView v-if="batch.runId" :run-id="batch.runId" />
+          <RunView v-if="openRun" :run-id="openRun" />
         </div>
       </UCard>
     </div>

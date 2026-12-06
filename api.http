@@ -11,9 +11,8 @@
 # Test definition shipped in provider/scripts/
 @scriptId = 11111111-1111-4111-8111-111111111111
 
-# Fill these in from earlier responses
+# Fill these in from earlier responses (the API is stateless, so you keep the IDs)
 @imageKey = s3-11111111-1111-4111-8111-111111111111-REPLACE_ME
-@batchId = REPLACE_WITH_BATCH_ID
 @runId = REPLACE_WITH_RUN_ID
 
 
@@ -33,18 +32,12 @@ grant_type=password
 GET {{baseUrl}}/healthz
 
 
-### Stage 1: build the base snapshot (workflow, several minutes)
-# @name base
+### Stage 1: build the base snapshot (workflow, several minutes). Watch it with "Run events" below.
 POST {{baseUrl}}/images/base
 Authorization: Bearer {{token}}
 
 
-### Run status (base build, solve or multisolve)
-GET {{baseUrl}}/runs/{{runId}}
-Authorization: Bearer {{token}}
-
-
-### Stage 2: download the definition and list its plugins
+### Stage 2: download the script and list its plugins (workflow). The outcome is on GET /runs/{runId}.
 POST {{baseUrl}}/scripts
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -52,16 +45,7 @@ Content-Type: application/json
 { "ScriptId": "{{scriptId}}" }
 
 
-### Stage 2 again, forcing a rebuild
-POST {{baseUrl}}/scripts?force=true
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{ "ScriptId": "{{scriptId}}" }
-
-
-### Stage 3: install plugins (none for the test definition) and record inputs
-# @name image
+### Stage 3: install plugins and snapshot the template (workflow). Returns the imageKey straight away.
 POST {{baseUrl}}/scripts/{{scriptId}}/plugins
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -69,67 +53,39 @@ Content-Type: application/json
 { "packages": [] }
 
 
-### Stage 3 with a plugin
-POST {{baseUrl}}/scripts/{{scriptId}}/plugins
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{ "packages": [{ "name": "OpenNest", "version": "1.2.0" }] }
-
-
-### Stage 4: one synchronous solve (inputs must match the image's io)
-POST {{baseUrl}}/solve
+### Solve: start. The body is the raw Compute payload, forwarded unchanged.
+# @name solve
+POST {{baseUrl}}/solves?imageKey={{imageKey}}
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "imageKey": "{{imageKey}}",
-  "payload": {
-    "values": [
-      { "ParamName": "Radius", "InnerTree": { "{0}": [{ "type": "System.Double", "data": "2.5" }] } }
-    ]
-  }
+  "values": [
+    { "ParamName": "Name", "InnerTree": { "{0}": [ { "type": "System.String", "data": "\"Jack\"" } ] } }
+  ]
 }
 
 
-### Batch: create
-# @name batch
-POST {{baseUrl}}/batches
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{ "imageKey": "{{imageKey}}" }
-
-
-### Batch: add a payload (repeat with different values)
-POST {{baseUrl}}/batches/{{batchId}}/payloads
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{
-  "payload": {
-    "values": [
-      { "ParamName": "Radius", "InnerTree": { "{0}": [{ "type": "System.Double", "data": "5" }] } }
-    ]
-  }
-}
-
-
-### Batch: start multisolve (locks the batch)
-POST {{baseUrl}}/batches/{{batchId}}/multisolve
+### Solve: status
+GET {{baseUrl}}/solves/{{solve.response.body.runId}}
 Authorization: Bearer {{token}}
 
 
-### Batch: status
-GET {{baseUrl}}/batches/{{batchId}}
+### Solve: result (202 while running)
+GET {{baseUrl}}/solves/{{solve.response.body.runId}}/result
 Authorization: Bearer {{token}}
 
 
-### Batch: result of payload 0
-GET {{baseUrl}}/batches/{{batchId}}/results/0
+### Any run: status + outcome
+GET {{baseUrl}}/runs/{{runId}}
 Authorization: Bearer {{token}}
 
 
-### Mock provider: request a signed link directly (same call the access check makes)
-GET https://{{$dotenv TS_HOST}}/scripts/{{scriptId}}
+### Any run: live events and logs (SSE; REST Client shows them when the stream ends)
+GET {{baseUrl}}/runs/{{runId}}/events
+Authorization: Bearer {{token}}
+
+
+### Any run: cancel
+DELETE {{baseUrl}}/runs/{{runId}}
 Authorization: Bearer {{token}}

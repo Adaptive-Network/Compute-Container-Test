@@ -18,7 +18,6 @@
     "@vercel/sandbox": "^5.2.0",
     "hono": "^4.13.23",
     "nitro": "^3.0.261103-rc",
-    "postgres": "^4.2.0",
     "rollup": "^4.70.0",
     "workflow": "^5.9.0"
   },

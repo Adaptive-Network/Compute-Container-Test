@@ -1,4 +1,4 @@
-# Local stack: Postgres, Keycloak, the mock script provider, and a Tailscale Funnel sidecar
+# Local stack: Postgres (Keycloak + the web UI's database), Keycloak, the mock script provider, and a Tailscale Funnel sidecar
 # that publishes the provider (https://$TS_HOST) and Keycloak (https://$TS_HOST:8443).
 # Usage: cp .env.example .env, fill in the compose section, then `docker compose up -d`.
 services:
@@ -10,7 +10,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql.inc:ro
+      - ./web/schema.sql:/docker-entrypoint-initdb.d/schema.sql.inc:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 3s
@@ -48,8 +48,6 @@ services:
       JWT_ISSUER: https://${TS_HOST}:8443/realms/rhino
       JWT_AUDIENCE: rhino-api
       SCRIPTS_DIR: /app/provider/scripts
-      # Mock callback receiver at /hooks/multisolve checks this against the firewall-added bearer.
-      CALLBACK_SECRET: ${CALLBACK_SECRET:-}
     volumes:
       - ./package.json:/app/package.json:ro
       - ./provider:/app/provider:ro

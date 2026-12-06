@@ -1,8 +1,9 @@
-// Small UI for the Rhino Compute sandbox API. Runs on :3100 and proxies /api/** to the Hono API,
-// so the API needs no CORS. Sign-in is Keycloak authorization code + PKCE with the public
-// `rhino-web` client (no secret in the browser). Reads ../.env (TS_HOST) via `--dotenv ../.env`.
-const apiBase = process.env.API_BASE ?? "http://localhost:3000";
-const keycloakIssuer = process.env.KEYCLOAK_ISSUER ?? `https://${process.env.TS_HOST}:8443/realms/rhino`;
+// UI for the Rhino Compute sandbox API, on :3100. The browser talks only to this app's server routes
+// (server/api/**), which own Postgres (scripts, templates, runs, batches, timings) and call the stateless
+// Hono API with the user's token. Sign-in is Keycloak authorization code + PKCE with the public `rhino-web`
+// client (no secret in the browser). Reads ../.env via `--dotenv ../.env`.
+const tsHost = process.env.TS_HOST;
+const keycloakIssuer = process.env.KEYCLOAK_ISSUER ?? `https://${tsHost}:8443/realms/rhino`;
 
 export default defineNuxtConfig({
   modules: ["@nuxt/ui"],
@@ -11,13 +12,16 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   compatibilityDate: "2026-11-01",
   runtimeConfig: {
+    // Server only. Override at runtime with NUXT_API_BASE, NUXT_DATABASE_URL, NUXT_JWT_JWKS_URL, ...
+    apiBase: process.env.API_BASE ?? "http://localhost:3000",
+    databaseUrl: process.env.WEB_DATABASE_URL ?? process.env.DATABASE_URL ?? "postgres://postgres:dev@localhost:5432/app",
+    jwtJwksUrl: process.env.JWT_JWKS_URL ?? `${keycloakIssuer}/protocol/openid-connect/certs`,
+    jwtIssuer: process.env.JWT_ISSUER ?? keycloakIssuer,
+    jwtAudience: process.env.JWT_AUDIENCE ?? "rhino-api",
     public: {
       keycloakIssuer,
       keycloakClientId: process.env.KEYCLOAK_CLIENT_ID ?? "rhino-web",
       defaultScriptId: "11111111-1111-4111-8111-111111111111",
     },
-  },
-  routeRules: {
-    "/api/**": { proxy: `${apiBase}/**` },
   },
 });

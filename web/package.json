@@ -10,7 +10,9 @@
   "dependencies": {
     "@iconify-json/lucide": "^1.2.164",
     "@nuxt/ui": "^4.13.1",
+    "jose": "^6.3.0",
     "nuxt": "^4.7.1",
+    "postgres": "^4.2.0",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {

@@ -1,17 +1,35 @@
-// Converts between form text (one item per line) and Compute's InnerTree values.
-// Compute sends string data JSON-quoted ("\"Jack\"") and numbers bare ("2.5").
-import type { GhItem, GhValue, Io, IoInput } from "~/composables/useApi";
+// Helpers for Compute payloads and results. The UI no longer knows a definition's inputs up front (no /io),
+// so payloads are written as raw Compute JSON and Compute reports problems when the solve runs.
+import type { GhItem, GhValue } from "~/composables/useApi";
 
-const TYPE_BY_PARAM: Record<string, string> = {
-  Text: "System.String",
-  String: "System.String",
-  Number: "System.Double",
-  Integer: "System.Int32",
-  Boolean: "System.Boolean",
-};
+/** Matches the test definition (ScriptId 1111…): one text input called "Name". */
+export const EXAMPLE_PAYLOAD = JSON.stringify(
+  { values: [{ ParamName: "Name", InnerTree: { "{0}": [{ type: "System.String", data: '"Jack"' }] } }] },
+  null,
+  2,
+);
 
-export function ghType(input: IoInput) {
-  return input.Default?.InnerTree?.["{0}"]?.[0]?.type ?? TYPE_BY_PARAM[input.ParamType] ?? "System.String";
+/** Parses editor text into a payload object, or returns an error message. */
+export function parsePayload(text: string): { payload: Record<string, unknown> } | { error: string } {
+  try {
+    const v = JSON.parse(text);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "The payload must be a JSON object, e.g. { \"values\": [...] }" };
+    return { payload: v };
+  } catch (e) {
+    return { error: `Not valid JSON: ${(e as Error).message}` };
+  }
+}
+
+/** Parses batch editor text: one payload object, or an array of them. */
+export function parsePayloads(text: string): { payloads: Record<string, unknown>[] } | { error: string } {
+  try {
+    const v = JSON.parse(text);
+    const list = Array.isArray(v) ? v : [v];
+    if (!list.length || list.some((p) => !p || typeof p !== "object" || Array.isArray(p))) return { error: "Expected a payload object or an array of payload objects" };
+    return { payloads: list };
+  } catch (e) {
+    return { error: `Not valid JSON: ${(e as Error).message}` };
+  }
 }
 
 export function decodeItem(item: GhItem): string {
@@ -23,30 +41,13 @@ export function decodeItem(item: GhItem): string {
   }
 }
 
-export function encodeItem(type: string, text: string): GhItem {
-  return { type, data: type === "System.String" ? JSON.stringify(text) : text.trim() };
-}
-
-/** Default form text for an input: its default value's items, one per line. */
-export function defaultText(input: IoInput) {
-  return Object.values(input.Default?.InnerTree ?? {}).flat().map(decodeItem).join("\n");
-}
-
-/** Builds the payload values from form text; blank inputs are left out (the API reports missing required ones). */
-export function toValues(io: Io, form: Record<string, string>): GhValue[] {
-  return io.Inputs.flatMap((input) => {
-    const lines = (form[input.Name] ?? "").split("\n").filter((l) => l.trim() !== "");
-    if (!lines.length) return [];
-    const type = ghType(input);
-    return [{ ParamName: input.Name, InnerTree: { "{0}": lines.map((l) => encodeItem(type, l)) } }];
-  });
-}
-
 /** Output values as { name, items[] } for display. */
 export function readOutputs(result: unknown) {
   const values = (result as { values?: GhValue[] })?.values ?? [];
   return values.map((v) => ({ name: v.ParamName, items: Object.values(v.InnerTree ?? {}).flat().map(decodeItem) }));
 }
 
+export const ms = (v: number | null | undefined) => (v == null ? "—" : v < 10_000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
+
 export const statusColor = (s: string) =>
-  ({ completed: "success", succeeded: "success", delivered: "success", running: "info", open: "neutral", pending: "neutral", completed_with_errors: "warning", failed: "error" } as const)[s] ?? "neutral";
+  ({ completed: "success", succeeded: "success", running: "info", open: "neutral", pending: "neutral", completed_with_errors: "warning", failed: "error" } as const)[s] ?? "neutral";
