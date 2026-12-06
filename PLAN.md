@@ -277,7 +277,7 @@ Not covered by the guide or the docs:
 - [ ] Provider accepts the IdP token's `aud`, or token exchange is needed
 - [ ] Allow-list supports wildcard domains (otherwise list exact hosts in `DOWNLOAD_HOST`)
 - [x] Vercel Workflow integration with a Hono project (Nitro + `workflow/nitro`; built and run on the local workflow backend)
-- [ ] Polling a detached command and reading `compute.log` from a workflow step on a real sandbox (`getCommand` + `wait` with a timeout)
+- [x] Polling a detached command and reading `compute.log` from a workflow step on a real sandbox (`getCommand` + `wait` with a timeout): Compute's log streamed as `Log` events, and a finished solve was collected with its result
 - [ ] How Core-Hour billing applies on Linux (the billing docs only describe Windows Server)
 - [x] `rhino-compute-start` runs as `solver`, reading `RHINO_TOKEN` from the env file (`root:solver 0640`). Versions installed: rhino3d 9.3, rhino-compute 9.0 WIP, yak-cli 0.15 WIP
 - [ ] Where Yak installs plugins on Linux. If it's the installing user's home directory, stage 3 installs them as `solver` or into a system-wide location
