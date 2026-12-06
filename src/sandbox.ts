@@ -1,7 +1,7 @@
 // Sandbox stage operations. Every stage sandbox is created with its network policy already set.
 // Workflows (workflows/stages.ts) call these from steps and pass sandboxes around by name.
 import { createHash } from "node:crypto";
-import { APIError, Sandbox, type ExecutionContext, type NetworkPolicy } from "@vercel/sandbox";
+import { APIError, Sandbox, Snapshot, type ExecutionContext, type NetworkPolicy } from "@vercel/sandbox";
 import type { Pkg, Plugin } from "./events.ts";
 import { getDefinition } from "./garage.ts";
 import * as P from "./policy.ts";
@@ -56,22 +56,27 @@ const lastLine = (s: string) => s.trim().split("\n").at(-1) ?? "";
 
 async function remove(name: string) {
   try {
-    await (await Sandbox.get({ name, resume: false })).delete();
+    await (await Sandbox.get({ name, resume: false })).delete({ deleteOrphanSnapshots: true }); // else its snapshots keep using storage
   } catch (e) {
     if (!(e instanceof APIError && e.response.status === 404)) throw e;
   }
 }
 
+/** A sandbox keeps pointing at its last snapshot after that snapshot is deleted or expires, so check its status too. */
+const usable = async (snapshotId: string) => (await Snapshot.get({ snapshotId })).status === "created";
+
 async function snapshotOf(name: string) {
   const id = (await Sandbox.get({ name, resume: false })).currentSnapshotId;
   if (!id) throw new StageError("snapshot lookup", `${name} has no snapshot; build that stage first`);
+  if (!(await usable(id))) throw new StageError("snapshot lookup", `${name}'s snapshot ${id} was deleted or expired; rebuild that stage`);
   return id;
 }
 
-/** True if the stage sandbox exists and has saved a snapshot. Replaces the old scripts/images tables. */
+/** True if the stage sandbox exists and its snapshot is still there (not deleted or expired). Replaces the old scripts/images tables. */
 export async function stageExists(name: string) {
   try {
-    return !!(await Sandbox.get({ name, resume: false })).currentSnapshotId;
+    const id = (await Sandbox.get({ name, resume: false })).currentSnapshotId;
+    return !!id && (await usable(id));
   } catch (e) {
     if (e instanceof APIError && e.response.status === 404) return false;
     throw e;
@@ -94,7 +99,7 @@ export async function finishStage(name: string, ok: boolean) {
   const box = await getBox(name).catch(() => null);
   if (!box) return;
   if (ok) await box.stop();
-  else await box.delete().catch(() => {});
+  else await box.delete({ deleteOrphanSnapshots: true }).catch(() => {});
 }
 
 // ---- Commands and logs ---------------------------------------------------------------
