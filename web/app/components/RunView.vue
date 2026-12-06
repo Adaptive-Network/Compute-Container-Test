@@ -33,8 +33,8 @@ const icon = (e: RunEvent) => (e.type === "SolveFailed" || e.type === "Failed" ?
 
 const uptime = computed(() => {
   const r = run.value;
-  if (!r?.compute_started_at) return null;
-  return new Date(r.compute_ended_at ?? Date.now()).getTime() - new Date(r.compute_started_at).getTime();
+  if (!r?.computeStartedAt) return null;
+  return new Date(r.computeEndedAt ?? Date.now()).getTime() - new Date(r.computeStartedAt).getTime();
 });
 
 async function load() {
@@ -87,12 +87,12 @@ onUnmounted(() => {
       <span v-if="uptime != null" class="ml-auto text-muted">Compute uptime <b class="text-default tabular-nums">{{ ms(uptime) }}</b></span>
     </div>
 
-    <div v-if="run?.kind === 'solve' && run.total_ms != null" class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+    <div v-if="run?.kind === 'solve' && run.totalMs != null" class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
       <div v-for="t in [
-        { label: 'Sandbox boot', v: run.sandbox_boot_ms },
-        { label: 'Waiting for Rhino', v: run.rhino_startup_ms },
-        { label: 'Solve', v: run.solve_ms },
-        { label: 'Total', v: run.total_ms },
+        { label: 'Sandbox boot', v: run.sandboxBootMs },
+        { label: 'Waiting for Rhino', v: run.rhinoStartupMs },
+        { label: 'Solve', v: run.solveMs },
+        { label: 'Total', v: run.totalMs },
       ]" :key="t.label" class="rounded-md bg-elevated px-3 py-2">
         <p class="text-xs text-muted">{{ t.label }}</p>
         <p class="font-medium tabular-nums">{{ ms(t.v) }}</p>

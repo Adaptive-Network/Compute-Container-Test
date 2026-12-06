@@ -10,7 +10,6 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-      - ./web/schema.sql:/docker-entrypoint-initdb.d/schema.sql.inc:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 3s

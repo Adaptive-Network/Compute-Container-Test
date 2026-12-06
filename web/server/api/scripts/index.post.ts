@@ -1,4 +1,7 @@
 // Stage 2. Body: { ScriptId, force? }. Returns { runId } while downloading, or the stored script if cached.
+import { eq } from "drizzle-orm";
+import { scripts } from "../../db/schema";
+
 export default defineEventHandler(async (event) => {
   const user = await requireUser(event);
   const { ScriptId, force } = await readBody<{ ScriptId?: string; force?: boolean }>(event);
@@ -11,6 +14,6 @@ export default defineEventHandler(async (event) => {
     await insertRun(user, data.runId, "script", { scriptId: data.ScriptId });
     return { ScriptId: data.ScriptId, runId: data.runId };
   }
-  const [script] = await useDb()`select * from scripts where script_id = ${data.ScriptId}`;
+  const script = await useDb().query.scripts.findFirst({ where: eq(scripts.scriptId, data.ScriptId) });
   return { ScriptId: data.ScriptId, cached: true, script: script ?? null };
 });

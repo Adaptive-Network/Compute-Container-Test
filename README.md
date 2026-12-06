@@ -22,7 +22,7 @@ The full design is in [PLAN.md](PLAN.md).
 | `workflows/stages.ts` | One workflow per operation: base, script, plugins (template), solve |
 | `vm/` | Files installed into the base sandbox (`install.sh`, solve scripts, `gh-plugins` parser, `fetch-definition`) |
 | `image/Dockerfile` | Sandbox base image (`ubuntu:noble` + https apt + jq) |
-| `web/` | Nuxt UI. `web/server/` owns Postgres (`web/schema.sql`): scripts, templates, runs, batches, timings |
+| `web/` | Nuxt UI. `web/server/` owns Postgres through Drizzle (`web/server/db/schema.ts`, migrations in `web/server/db/migrations`): scripts, templates, runs, batches, timings |
 | `provider/` | Mock script provider (signed download links) |
 | `docker-compose.yml` | Postgres (Keycloak + UI), Keycloak, mock provider, Tailscale Funnel sidecar |
 | `openapi.json` | OpenAPI 3.0 spec for the API (import into Postman) |
@@ -37,7 +37,7 @@ The full design is in [PLAN.md](PLAN.md).
    - `KC_ADMIN_PASSWORD` and `PROVIDER_SIGNING_KEY` (any random strings)
    - `CORE_HOUR_BILLING_TOKEN` and `RHINO_COMPUTE_KEY`
    - the `JWT_*`, `SCRIPT_PROVIDER_URL` and `DOWNLOAD_HOST` values, with your `TS_HOST` swapped in
-4. **Local stack:** `docker compose up -d`. If ports 5432, 8080 or 8787 are taken, set `PG_PORT`, `KC_PORT` or `PROVIDER_PORT`. Compose applies `web/schema.sql` to the `app` database on first start (otherwise: `psql "$DATABASE_URL" -f web/schema.sql`).
+4. **Local stack:** `docker compose up -d`. If ports 5432, 8080 or 8787 are taken, set `PG_PORT`, `KC_PORT` or `PROVIDER_PORT`. Then create the UI's tables: `npm run db:migrate --prefix web` (Drizzle; reads `DATABASE_URL` from `.env`).
 5. **Scripts:** put definitions in `provider/scripts/{ScriptId}.gh` (or `.ghx`). A test definition is included as ScriptId `11111111-1111-4111-8111-111111111111`; it takes one text input, `Name`, and uses no third-party plugins.
 6. **Sandbox image:** run `vercel vcr login docker`, then `vercel vcr create rhino-base` once, then `vercel vcr build docker image rhino-base:noble --push -- --provenance=false`. Set `BASE_IMAGE` to match. The Vercel project name must be lowercase letters, digits and hyphens: the registry rejects names with dots or underscores ("invalid project slug").
 7. **Vercel:** `vercel link`, then `vercel env pull` (gives local dev the sandbox OIDC token), and add the API env vars from `.env.example` to the project.
@@ -372,6 +372,16 @@ flowchart LR
 
 - `npm test` covers sandbox names, network policies and provider link signing.
 - `npm run typecheck` and `npm run typecheck --prefix web`
+
+## Changing the UI database
+
+The schema lives in `web/server/db/schema.ts` (Drizzle). After editing it:
+
+```bash
+npm run db:generate --prefix web   # writes a SQL migration to web/server/db/migrations (review it, commit it)
+npm run db:migrate --prefix web    # applies pending migrations to DATABASE_URL
+npm run db:studio --prefix web     # optional: browse the data
+```
 - `gh-plugins --self-test` runs at the end of stage 1. Locally: `dotnet build vm/gh-plugins -p:GhIoPath="C:\Program Files\Rhino 8\Plug-ins\Grasshopper\GH_IO.dll"`.
 
 ## What's been run, and what hasn't

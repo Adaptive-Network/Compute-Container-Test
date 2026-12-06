@@ -10,10 +10,10 @@ export type GhValue = { ParamName: string; InnerTree: Record<string, GhItem[]> }
 export type Image = { imageKey: string; packages: Package[]; createdAt?: string };
 export type Script = { ScriptId: string; bytes: number; sha256: string; plugins: Plugin[] };
 export type Run = {
-  run_id: string; kind: "base" | "script" | "image" | "solve"; status: "running" | "succeeded" | "failed"; error: string | null;
-  script_id: string | null; image_key: string | null; batch_id: string | null; n: number | null;
-  sandbox_boot_ms: number | null; rhino_startup_ms: number | null; solve_ms: number | null; total_ms: number | null;
-  compute_started_at: string | null; compute_ended_at: string | null; created_at: string; finished_at: string | null; hasResult: boolean;
+  runId: string; kind: "base" | "script" | "image" | "solve"; status: "running" | "succeeded" | "failed"; error: string | null;
+  scriptId: string | null; imageKey: string | null; batchId: string | null; n: number | null;
+  sandboxBootMs: number | null; rhinoStartupMs: number | null; solveMs: number | null; totalMs: number | null;
+  computeStartedAt: string | null; computeEndedAt: string | null; createdAt: string; finishedAt: string | null; hasResult: boolean;
 };
 export type Batch = {
   batchId: string; imageKey: string; status: string; concurrency: number;

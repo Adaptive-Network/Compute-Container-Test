@@ -1,13 +1,23 @@
 // Waiting for Rhino vs solving, per template, for the caller's successful solves.
+import { and, count, desc, eq, sql } from "drizzle-orm";
+import { runs } from "../db/schema";
+
+const avgInt = (col: typeof runs.sandboxBootMs) => sql<number | null>`round(avg(${col}))::int`;
+
 export default defineEventHandler(async (event) => {
   const user = await requireUser(event);
-  return useDb()`select image_key as "imageKey", count(*)::int as solves,
-      round(avg(sandbox_boot_ms))::int as "avgSandboxBootMs",
-      round(avg(rhino_startup_ms))::int as "avgRhinoStartupMs",
-      round(avg(solve_ms))::int as "avgSolveMs",
-      percentile_cont(0.95) within group (order by solve_ms)::int as "p95SolveMs",
-      round(avg(total_ms))::int as "avgTotalMs",
-      round(sum(extract(epoch from (compute_ended_at - compute_started_at))))::int as "computeSeconds"
-    from runs where sub = ${user.sub} and kind = 'solve' and status = 'succeeded'
-    group by image_key order by solves desc`;
+  const solves = count();
+  return useDb().select({
+    imageKey: runs.imageKey,
+    solves,
+    avgSandboxBootMs: avgInt(runs.sandboxBootMs),
+    avgRhinoStartupMs: avgInt(runs.rhinoStartupMs),
+    avgSolveMs: avgInt(runs.solveMs),
+    p95SolveMs: sql<number | null>`percentile_cont(0.95) within group (order by ${runs.solveMs})::int`,
+    avgTotalMs: avgInt(runs.totalMs),
+    computeSeconds: sql<number | null>`round(sum(extract(epoch from (${runs.computeEndedAt} - ${runs.computeStartedAt}))))::int`,
+  }).from(runs)
+    .where(and(eq(runs.sub, user.sub), eq(runs.kind, "solve"), eq(runs.status, "succeeded")))
+    .groupBy(runs.imageKey)
+    .orderBy(desc(solves));
 });

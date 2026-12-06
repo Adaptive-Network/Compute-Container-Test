@@ -159,7 +159,7 @@ All routes need the JWT. Every operation is a workflow and returns `202` with a 
 
 ## 6. Database (web UI only)
 
-The API has no database. The UI's server (`web/server/`) connects with `postgres` to `DATABASE_URL`; the schema is `web/schema.sql`:
+The API has no database. The UI's server (`web/server/`) uses **Drizzle** (`drizzle-orm` on the `postgres` driver) with `DATABASE_URL`. The schema is `web/server/db/schema.ts`; `drizzle-kit generate` writes SQL migrations to `web/server/db/migrations` and `drizzle-kit migrate` applies them:
 
 - `scripts`: stage 2 outcomes (bytes, sha256, plugins)
 - `images`: templates (`key` = imageKey, packages)
@@ -249,7 +249,7 @@ vm/run-compute.sh    compute start wrapper
 vm/wait-healthy.sh   polls /healthcheck
 vm/solve-one.sh      single solve (raw payload + algo)
 vm/gh-plugins/       .gh/.ghx plugin parser (C#, built in stage 1)
-web/                 Nuxt UI; web/server owns Postgres (web/schema.sql), batches, analytics
+web/                 Nuxt UI; web/server owns Postgres via Drizzle (server/db/schema.ts + migrations), batches, analytics
 provider/index.ts    mock script provider (one endpoint)
 provider/scripts/    .gh files served by the mock, named {ScriptId}.gh
 tailscale/serve.json Funnel config
@@ -259,7 +259,7 @@ postgres/init.sql    creates app (UI) + keycloak databases
 .env.example
 ```
 
-Dependencies: `hono`, `@vercel/sandbox`, `workflow`, `@hono/node-server` (mock provider). The UI adds `postgres` and `jose`.
+Dependencies: `hono`, `@vercel/sandbox`, `workflow`, `@hono/node-server` (mock provider). The UI adds `drizzle-orm` + `postgres`, `drizzle-kit` (dev) and `jose`.
 
 ## 9. To verify on the first real run
 

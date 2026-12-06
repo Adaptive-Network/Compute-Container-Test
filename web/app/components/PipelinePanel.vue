@@ -81,9 +81,9 @@ async function buildImage() {
 
 async function imageDone(run: Run) {
   await refresh();
-  if (run.status === "succeeded" && run.image_key) {
-    ws.value.imageKey = run.image_key;
-    toast.add({ title: "Template ready", description: run.image_key, color: "success", icon: "i-lucide-circle-check" });
+  if (run.status === "succeeded" && run.imageKey) {
+    ws.value.imageKey = run.imageKey;
+    toast.add({ title: "Template ready", description: run.imageKey, color: "success", icon: "i-lucide-circle-check" });
   }
 }
 

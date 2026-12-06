@@ -1,8 +1,16 @@
+import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import * as schema from "../db/schema";
 
-let client: postgres.Sql | undefined;
+let db: ReturnType<typeof create> | undefined;
 
-export function useDb() {
-  client ??= postgres(useRuntimeConfig().databaseUrl, { max: 5 });
-  return client;
+function create() {
+  return drizzle(postgres(useRuntimeConfig().databaseUrl, { max: 5 }), { schema });
 }
+
+/** The Drizzle client. Tables are in server/db/schema.ts. */
+export function useDb() {
+  return (db ??= create());
+}
+
+export { schema };

@@ -1,5 +1,11 @@
+import { desc, eq } from "drizzle-orm";
+import { images } from "../../../db/schema";
+
 export default defineEventHandler(async (event) => {
   await requireUser(event);
-  return useDb()`select key as "imageKey", packages, created_at as "createdAt" from images
-    where script_id = ${getRouterParam(event, "id")!} order by created_at desc`;
+  return useDb()
+    .select({ imageKey: images.key, packages: images.packages, createdAt: images.createdAt })
+    .from(images)
+    .where(eq(images.scriptId, getRouterParam(event, "id")!))
+    .orderBy(desc(images.createdAt));
 });
