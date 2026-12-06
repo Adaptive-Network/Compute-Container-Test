@@ -59,12 +59,13 @@ function scriptDone(run: Run) {
 
 // ---- Stage 3: plugins → template
 const packages = ref<Package[]>([]);
+const forceImage = ref(false);
 const building = ref(false);
 async function buildImage() {
   building.value = true;
   try {
     const r = await api<{ imageKey: string; runId?: string; cached?: boolean }>(`/scripts/${ws.value.scriptId}/plugins`, {
-      body: { packages: packages.value.filter((p) => p.name.trim()) },
+      body: { packages: packages.value.filter((p) => p.name.trim()), force: forceImage.value },
     });
     if (r.runId) ws.value.imageRunId = r.runId;
     else {
@@ -156,7 +157,9 @@ watch(() => ws.value.scriptId, () => loadScript(), { immediate: true });
         <div class="flex flex-wrap gap-2">
           <UButton icon="i-lucide-plus" label="Add package" color="neutral" variant="outline" @click="packages.push({ name: '', version: '' })" />
           <UButton icon="i-lucide-package-check" label="Build template" :loading="building" :disabled="!ws.scriptId" @click="buildImage" />
+          <UCheckbox v-model="forceImage" label="Force rebuild" class="self-center" />
         </div>
+        <p class="text-xs text-muted">Template names don't include the base version: after rebuilding the base, tick Force rebuild here (and Force re-download in step 2).</p>
         <RunView v-if="ws.imageRunId" :run-id="ws.imageRunId" @done="imageDone" />
         <div v-if="images.length" class="space-y-2">
           <p class="text-sm font-medium">Templates for this script</p>
