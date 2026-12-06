@@ -10,6 +10,14 @@ export default defineNuxtConfig({
   css: ["~/assets/css/main.css"],
   ssr: false,
   devtools: { enabled: false },
+  // Serve icons from this app (the @iconify-json/lucide set is installed) instead of fetching them from
+  // api.iconify.design at runtime, so they also work offline and behind strict proxies.
+  icon: {
+    provider: "server",
+    serverBundle: { collections: ["lucide"] },
+    clientBundle: { scan: true },
+    fallbackToApi: false,
+  },
   compatibilityDate: "2026-11-01",
   runtimeConfig: {
     // Server only. Override at runtime with NUXT_API_BASE, NUXT_DATABASE_URL, NUXT_JWT_JWKS_URL, ...

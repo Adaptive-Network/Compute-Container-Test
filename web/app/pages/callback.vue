@@ -17,7 +17,7 @@ onMounted(async () => {
 <template>
   <div class="mx-auto mt-16 max-w-md space-y-4">
     <template v-if="error">
-      <UAlert color="error" variant="subtle" icon="i-lucide-circle-alert" title="Sign-in failed" :description="error" />
+      <UAlert color="neutral" variant="outline" icon="i-lucide-circle-alert" title="Sign-in failed" :description="error" />
       <UButton to="/" label="Back" variant="outline" color="neutral" />
     </template>
     <p v-else class="text-muted">Signing in…</p>

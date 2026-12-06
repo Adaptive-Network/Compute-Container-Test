@@ -48,13 +48,17 @@ onMounted(() => refresh().catch(() => {}));
       <template #header>
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="font-semibold">Payload</h2>
-          <USelect
-            v-model="ws.imageKey"
-            :items="images.map((i) => i.imageKey)"
-            placeholder="Choose a template"
-            class="ml-auto min-w-0 flex-1 sm:max-w-sm"
-          />
-          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" aria-label="Refresh templates" @click="refresh().catch(onError)" />
+          <UTooltip text="The template the solve boots from: the current script with its plugins installed">
+            <USelect
+              v-model="ws.imageKey"
+              :items="images.map((i) => i.imageKey)"
+              placeholder="Choose a template"
+              class="ml-auto min-w-0 flex-1 sm:max-w-sm"
+            />
+          </UTooltip>
+          <UTooltip text="Reload the templates built for the current script">
+            <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" aria-label="Refresh templates" @click="refresh().catch(onError)" />
+          </UTooltip>
         </div>
       </template>
 
@@ -62,16 +66,24 @@ onMounted(() => refresh().catch(() => {}));
         <p v-if="!ws.imageKey" class="text-sm text-muted">Build or choose a template on the Pipeline tab first.</p>
         <PayloadEditor v-model="text" />
         <div class="flex flex-wrap gap-2">
-          <UButton icon="i-lucide-play" label="Solve" :loading="solving" :disabled="!ws.imageKey || 'error' in parsed" @click="solve" />
-          <UButton
-            icon="i-lucide-list-plus"
-            color="neutral"
-            variant="outline"
-            label="Add to batch"
-            :disabled="!ws.batchId || 'error' in parsed"
-            :loading="adding"
-            @click="addToBatch"
-          />
+          <UTooltip :text="!ws.imageKey ? 'Choose a template first' : 'error' in parsed ? 'Fix the payload JSON first' : 'Boot a fresh sandbox from the template and solve this payload. Events and the result appear on the right.'">
+            <span class="inline-flex">
+              <UButton icon="i-lucide-play" label="Solve" :loading="solving" :disabled="!ws.imageKey || 'error' in parsed" @click="solve" />
+            </span>
+          </UTooltip>
+          <UTooltip :text="!ws.batchId ? 'Create a batch on the Batches tab first' : 'error' in parsed ? 'Fix the payload JSON first' : 'Add this payload to the open batch instead of solving it now'">
+            <span class="inline-flex">
+              <UButton
+                icon="i-lucide-list-plus"
+                color="neutral"
+                variant="outline"
+                label="Add to batch"
+                :disabled="!ws.batchId || 'error' in parsed"
+                :loading="adding"
+                @click="addToBatch"
+              />
+            </span>
+          </UTooltip>
           <span v-if="!ws.batchId" class="self-center text-xs text-muted">Create a batch on the Batches tab to add payloads.</span>
         </div>
       </div>

@@ -136,8 +136,16 @@ const isOpen = computed(() => batch.value?.status === "open");
             <code v-if="ws.imageKey" class="text-xs">{{ ws.imageKey }}</code><span v-else>(choose one on the Pipeline tab)</span>.
           </p>
         </div>
-        <UFormField label="Concurrency" class="w-28"><UInputNumber v-model="concurrency" :min="1" :max="20" /></UFormField>
-        <UButton icon="i-lucide-plus" label="Create batch" :disabled="!ws.imageKey" :loading="busy === 'create'" @click="create" />
+        <UFormField label="Concurrency" class="w-28">
+          <UTooltip text="Most sandboxes running at once for this batch (1–20). Each payload gets its own sandbox.">
+            <UInputNumber v-model="concurrency" :min="1" :max="20" />
+          </UTooltip>
+        </UFormField>
+        <UTooltip :text="ws.imageKey ? 'Create an empty batch for the selected template, then add payloads to it' : 'Choose a template on the Pipeline tab first'">
+          <span class="inline-flex">
+            <UButton icon="i-lucide-plus" label="Create batch" :disabled="!ws.imageKey" :loading="busy === 'create'" @click="create" />
+          </span>
+        </UTooltip>
       </div>
     </UCard>
 
@@ -147,19 +155,25 @@ const isOpen = computed(() => batch.value?.status === "open");
         <template #header>
           <div class="flex items-center gap-2">
             <h2 class="font-semibold">Add payloads</h2>
-            <UBadge v-if="!isOpen && batch" color="neutral" variant="soft" icon="i-lucide-lock" class="ml-auto">Locked</UBadge>
+            <UTooltip v-if="!isOpen && batch" text="The batch has started, so payloads can't be added or removed any more">
+              <UBadge color="neutral" variant="soft" icon="i-lucide-lock" class="ml-auto">Locked</UBadge>
+            </UTooltip>
           </div>
         </template>
         <fieldset :disabled="!isOpen" class="space-y-4" :class="isOpen ? '' : 'opacity-60'">
           <PayloadEditor v-model="text" batch />
-          <UButton
-            block
-            icon="i-lucide-list-plus"
-            :label="addCount === 1 ? 'Add payload' : `Add ${addCount} payloads`"
-            :disabled="!isOpen || addCount === 0"
-            :loading="busy === 'add'"
-            @click="addPayloads"
-          />
+          <UTooltip :text="!isOpen ? 'The batch has already started' : addCount === 0 ? 'Fix the payload JSON first' : 'Store these payloads in the batch. Nothing runs until you start it.'">
+            <span class="block">
+              <UButton
+                block
+                icon="i-lucide-list-plus"
+                :label="addCount === 1 ? 'Add payload' : `Add ${addCount} payloads`"
+                :disabled="!isOpen || addCount === 0"
+                :loading="busy === 'add'"
+                @click="addPayloads"
+              />
+            </span>
+          </UTooltip>
         </fieldset>
       </UCard>
 
@@ -168,40 +182,53 @@ const isOpen = computed(() => batch.value?.status === "open");
         <template #header>
           <div class="flex flex-wrap items-center gap-2">
             <h2 class="font-semibold">Batch</h2>
-            <UBadge v-if="batch" :color="statusColor(batch.status)" variant="subtle" class="capitalize">{{ batch.status.replaceAll("_", " ") }}</UBadge>
-            <code class="truncate text-xs text-muted">{{ ws.batchId }}</code>
+            <UTooltip v-if="batch" :text="STATUS_HELP[batch.status] ?? batch.status">
+              <UBadge v-bind="statusBadge(batch.status)" class="capitalize">{{ batch.status.replaceAll("_", " ") }}</UBadge>
+            </UTooltip>
+            <UTooltip text="Batch ID (stored in this browser so a reload reopens it)">
+              <code class="truncate text-xs text-muted">{{ ws.batchId }}</code>
+            </UTooltip>
             <div class="ml-auto flex gap-1">
-              <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" aria-label="Refresh" @click="load" />
-              <UButton icon="i-lucide-plus" color="neutral" variant="outline" label="New batch" @click="newBatch" />
+              <UTooltip text="Reload the batch. This also stores finished solves and starts the next payloads.">
+                <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" aria-label="Refresh" @click="load" />
+              </UTooltip>
+              <UTooltip text="Leave this batch (it keeps running) and create another">
+                <UButton icon="i-lucide-plus" color="neutral" variant="outline" label="New batch" @click="newBatch" />
+              </UTooltip>
             </div>
           </div>
         </template>
 
         <div v-if="batch" class="space-y-4">
           <div class="flex flex-wrap items-center gap-2">
-            <UButton icon="i-lucide-rocket" label="Start batch" :disabled="!isOpen || !counts.total" :loading="busy === 'start'" @click="start" />
-            <UButton
-              v-if="counts.ok + counts.failed > 0"
-              icon="i-lucide-eye"
-              color="neutral"
-              variant="outline"
-              label="Show all results"
-              :loading="busy === 'results'"
-              @click="showAllResults"
-            />
+            <UTooltip :text="!isOpen ? 'Already started' : !counts.total ? 'Add at least one payload first' : `Lock the batch and start solving, ${batch.concurrency} at a time. Progress needs this tab open: it moves the batch along as it polls.`">
+              <span class="inline-flex">
+                <UButton icon="i-lucide-rocket" label="Start batch" :disabled="!isOpen || !counts.total" :loading="busy === 'start'" @click="start" />
+              </span>
+            </UTooltip>
+            <UTooltip v-if="counts.ok + counts.failed > 0" text="Load the outputs of every finished payload into the table">
+              <UButton
+                icon="i-lucide-eye"
+                color="neutral"
+                variant="outline"
+                label="Show all results"
+                :loading="busy === 'results'"
+                @click="showAllResults"
+              />
+            </UTooltip>
             <span class="text-sm text-muted tabular-nums">
               {{ counts.total }} payload(s) · {{ counts.running }} running (max {{ batch.concurrency }}) · {{ counts.ok }} ok · {{ counts.failed }} failed
             </span>
           </div>
 
-          <div class="overflow-x-auto rounded-lg border border-default">
+          <div class="overflow-x-auto rounded-md border border-default">
             <table class="w-full text-sm">
-              <thead class="bg-elevated text-left text-muted">
+              <thead class="bg-muted text-left text-muted">
                 <tr>
                   <th class="w-10 px-3 py-2 font-medium">#</th>
-                  <th class="px-3 py-2 font-medium">Inputs</th>
+                  <th class="px-3 py-2 font-medium"><UTooltip text="Each input's values, shortened"><span>Inputs</span></UTooltip></th>
                   <th class="px-3 py-2 font-medium">Status</th>
-                  <th class="px-3 py-2 text-right font-medium">Time</th>
+                  <th class="px-3 py-2 text-right font-medium"><UTooltip text="Time of the /grasshopper call inside the sandbox (includes Rhino loading on a fresh sandbox)"><span>Time</span></UTooltip></th>
                   <th class="px-3 py-2 font-medium">Result</th>
                   <th v-if="isOpen" class="w-10" />
                 </tr>
@@ -209,32 +236,44 @@ const isOpen = computed(() => batch.value?.status === "open");
               <tbody class="divide-y divide-default">
                 <tr v-for="p in batch.payloads" :key="p.payloadId">
                   <td class="px-3 py-2 tabular-nums text-muted">{{ p.payloadId }}</td>
-                  <td class="max-w-56 truncate px-3 py-2 font-mono text-xs" :title="p.preview ?? ''">{{ p.preview || "—" }}</td>
+                  <td class="max-w-56 px-3 py-2 font-mono text-xs">
+                    <UTooltip :text="p.preview || 'No values'" :disabled="!p.preview">
+                      <span class="block truncate">{{ p.preview || "—" }}</span>
+                    </UTooltip>
+                  </td>
                   <td class="px-3 py-2">
-                    <UBadge :color="statusColor(p.status)" variant="subtle" class="capitalize">{{ p.status }}</UBadge>
-                    <UButton v-if="p.runId" size="xs" variant="link" color="neutral" label="events" @click="openRun = p.runId" />
+                    <UTooltip :text="STATUS_HELP[p.status] ?? p.status">
+                      <UBadge v-bind="statusBadge(p.status)" class="capitalize">{{ p.status }}</UBadge>
+                    </UTooltip>
+                    <UTooltip v-if="p.runId" text="Show this payload's run: live events, logs and timings">
+                      <UButton size="xs" variant="link" color="neutral" label="events" @click="openRun = p.runId" />
+                    </UTooltip>
                   </td>
                   <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ p.durationMs == null ? "—" : `${p.durationMs} ms` }}</td>
                   <td class="px-3 py-2">
                     <template v-if="results[p.payloadId]">
-                      <span v-if="results[p.payloadId]!.error" class="text-error">{{ results[p.payloadId]!.error }}</span>
+                      <span v-if="results[p.payloadId]!.error" class="text-highlighted"><UIcon name="i-lucide-x" class="mr-1 size-3 align-middle" />{{ results[p.payloadId]!.error }}</span>
                       <span v-for="o in results[p.payloadId]!.outputs" :key="o.name" class="mr-3">
                         <span class="text-muted">{{ o.name }}:</span> <code>{{ o.items.join(", ") }}</code>
                       </span>
                     </template>
-                    <UButton v-else-if="p.status === 'succeeded' || p.status === 'failed'" size="xs" variant="link" label="Show" :loading="busy === `result-${p.payloadId}`" @click="showResult(p.payloadId)" />
+                    <UTooltip v-else-if="p.status === 'succeeded' || p.status === 'failed'" text="Load this payload's outputs (or its error)">
+                      <UButton size="xs" variant="link" color="neutral" label="Show" :loading="busy === `result-${p.payloadId}`" @click="showResult(p.payloadId)" />
+                    </UTooltip>
                     <span v-else class="text-muted">—</span>
                   </td>
                   <td v-if="isOpen" class="px-1">
-                    <UButton
-                      size="xs"
-                      icon="i-lucide-trash-2"
-                      color="neutral"
-                      variant="ghost"
-                      :aria-label="`Remove payload ${p.payloadId}`"
-                      :loading="busy === `remove-${p.payloadId}`"
-                      @click="remove(p.payloadId)"
-                    />
+                    <UTooltip text="Remove this payload from the batch">
+                      <UButton
+                        size="xs"
+                        icon="i-lucide-trash-2"
+                        color="neutral"
+                        variant="ghost"
+                        :aria-label="`Remove payload ${p.payloadId}`"
+                        :loading="busy === `remove-${p.payloadId}`"
+                        @click="remove(p.payloadId)"
+                      />
+                    </UTooltip>
                   </td>
                 </tr>
                 <tr v-if="!batch.payloads.length">

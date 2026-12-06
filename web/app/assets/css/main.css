@@ -1,2 +1,46 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+
+/* Notion-like: system font, small corners, near-black text and primary buttons on white. */
+@theme {
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+:root {
+  --ui-radius: 0.25rem;
+  --ui-primary: var(--ui-color-neutral-800);
+  --ui-text: var(--ui-color-neutral-800);
+  --ui-text-highlighted: var(--ui-color-neutral-900);
+  --ui-bg-muted: var(--ui-color-neutral-50);
+  --ui-border: var(--ui-color-neutral-200);
+}
+
+.dark {
+  --ui-primary: var(--ui-color-neutral-100);
+  --ui-text: var(--ui-color-neutral-200);
+  --ui-text-highlighted: white;
+  --ui-border: var(--ui-color-neutral-800);
+  --ui-bg: #191919;
+  --ui-bg-muted: var(--ui-color-neutral-900);
+  --ui-bg-elevated: var(--ui-color-neutral-800);
+}
+
+/* Focus outlines in grey too, rather than tinted by component colour. */
+*,
+::before,
+::after {
+  @apply outline-inverted/25;
+}
+
+*:focus-visible,
+*:has(> a:focus-visible) {
+  --tw-ring-color: var(--ui-border-inverted);
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}

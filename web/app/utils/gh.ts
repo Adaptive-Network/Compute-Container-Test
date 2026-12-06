@@ -49,5 +49,36 @@ export function readOutputs(result: unknown) {
 
 export const ms = (v: number | null | undefined) => (v == null ? "—" : v < 10_000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
 
-export const statusColor = (s: string) =>
-  ({ completed: "success", succeeded: "success", running: "info", open: "neutral", pending: "neutral", completed_with_errors: "warning", failed: "error" } as const)[s] ?? "neutral";
+/** Status badge props. The UI is monotone, so states differ by badge shape and icon, not colour. */
+export function statusBadge(status: string) {
+  const badge = (variant: "outline" | "soft" | "solid" | "subtle", icon?: string) => ({
+    color: "neutral" as const,
+    variant,
+    icon,
+    ui: { leadingIcon: status === "running" ? "animate-spin" : "" },
+  });
+  switch (status) {
+    case "running":
+      return badge("outline", "i-lucide-loader-circle");
+    case "succeeded":
+    case "completed":
+      return badge("soft", "i-lucide-check");
+    case "completed_with_errors":
+      return badge("soft", "i-lucide-triangle-alert");
+    case "failed":
+      return badge("solid", "i-lucide-x");
+    default:
+      return badge("subtle"); // pending, open
+  }
+}
+
+/** One-line explanation of a status, for tooltips. */
+export const STATUS_HELP: Record<string, string> = {
+  running: "In progress. This updates on its own.",
+  succeeded: "Finished successfully.",
+  completed: "Every payload finished successfully.",
+  completed_with_errors: "Finished, but at least one payload failed. Open its row to see why.",
+  failed: "Failed. The error is shown below or in the run's events.",
+  pending: "Waiting for a free slot (the batch's concurrency limit).",
+  open: "Still collecting payloads. Start the batch to solve them.",
+};
