@@ -1,0 +1,10 @@
+{
+  "name": "mock-provider",
+  "private": true,
+  "type": "module",
+  "description": "Mock script provider, built into its own image by docker-compose (provider/Dockerfile).",
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.23"
+  }
+}

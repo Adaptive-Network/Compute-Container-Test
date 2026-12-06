@@ -23,7 +23,7 @@ The full design is in [PLAN.md](PLAN.md).
 | `vm/` | Files installed into the base sandbox (`install.sh`, solve scripts, `gh-plugins` parser, `fetch-definition`) |
 | `image/Dockerfile` | Sandbox base image (`ubuntu:noble` + https apt + jq) |
 | `web/` | Nuxt UI. `web/server/` owns Postgres through Drizzle (`web/server/db/schema.ts`, migrations in `web/server/db/migrations`): scripts, templates, runs, batches, timings |
-| `provider/` | Mock script provider (signed download links) |
+| `provider/` | Mock script provider (signed download links). Has its own `package.json` and `Dockerfile`, so compose doesn't use your host's `node_modules` |
 | `docker-compose.yml` | Postgres (Keycloak + UI), Keycloak, mock provider, Tailscale Funnel sidecar |
 | `openapi.json` | OpenAPI 3.0 spec for the API (import into Postman) |
 | `api.http` | Request collection for the VS Code REST Client extension |
