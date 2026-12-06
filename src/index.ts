@@ -134,6 +134,15 @@ app.post("/scripts/:ScriptId/plugins", async (c) => {
   return c.json({ imageKey: key, packages: r.installed, io: r.io }, 201);
 });
 
+/** Images already built for a script (after the same provider access check). */
+app.get("/scripts/:ScriptId/images", async (c) => {
+  const id = guid(c.req.param("ScriptId"));
+  await checkAccess(jwtOf(c), id);
+  const images = await sql`select key as "imageKey", packages, io, created_at as "createdAt" from images
+    where script_id = ${id} order by created_at desc`;
+  return c.json(images);
+});
+
 // ---- stage 4: synchronous solve ----------------------------------------------------------
 
 app.post("/solve", async (c) => {
@@ -195,8 +204,20 @@ app.post("/batches/:id/multisolve", async (c) => {
 
 app.get("/batches/:id", async (c) => {
   const batch = await ownedBatch(c);
-  const payloads = await sql`select n as "payloadId", status, error, duration_ms as "durationMs" from batch_payloads where batch_id = ${batch.id} order by n`;
+  // preview: "Param: item, item · Param: item", each param's items cut to 80 chars, so large payloads stay cheap.
+  const payloads = await sql`select n as "payloadId", status, error, duration_ms as "durationMs",
+      (select string_agg((v->>'ParamName') || ': ' || left(coalesce((
+          select string_agg(item->>'data', ', ') from jsonb_each(v->'InnerTree') b, jsonb_array_elements(b.value) item), ''), 80), ' · ')
+        from jsonb_array_elements(payload->'values') v) as preview
+    from batch_payloads where batch_id = ${batch.id} order by n`;
   return c.json({ batchId: batch.id, imageKey: batch.image_key, status: batch.status, runId: batch.run_id, callback: batch.callback, payloads });
+});
+
+app.delete("/batches/:id/payloads/:payloadId", async (c) => {
+  const batch = await ownedBatch(c);
+  if (batch.status !== "open") fail(409, "batch is locked; multisolve already started");
+  const [gone] = await sql`delete from batch_payloads where batch_id = ${batch.id} and n = ${Number(c.req.param("payloadId"))} returning n`;
+  return gone ? c.body(null, 204) : fail(404, "payload not found");
 });
 
 app.get("/batches/:id/results/:payloadId", async (c) => {
