@@ -29,7 +29,6 @@ vercel --version
 ```bash
 git clone https://github.com/Adaptive-Network/Compute-Container-Test.git
 cd Compute-Container-Test
-git switch claude/laughing-lovelace-9s8btg   # until this is merged into your main branch
 ```
 
 **Check:** `ls` shows `src/`, `web/`, `vm/`, `provider/` and `docker-compose.yml`.
