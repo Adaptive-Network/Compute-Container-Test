@@ -102,8 +102,8 @@
         "tags": [
           "Templates"
         ],
-        "summary": "Stage 2: download a definition and list its plugins (workflow)",
-        "description": "The sandbox is created inside the request so the caller's JWT only lives in its network policy (added by the firewall on provider requests) and never in workflow history. The outcome (GET /runs/{runId}) has bytes, sha256 and plugins.",
+        "summary": "Stage 2: copy a definition from Garage into a snapshot and list its plugins (workflow)",
+        "description": "Checks access with the provider, then the workflow creates the stage 2 sandbox with no network and writes the definition into it from Garage. The outcome (GET /runs/{runId}) has bytes, sha256 and plugins.",
         "parameters": [
           {
             "name": "force",
@@ -209,6 +209,55 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/scripts/{ScriptId}/pipeline": {
+      "post": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Upload pipeline: base (if missing), script, then template (workflow)",
+        "description": "One run that builds the base if it has no snapshot, copies the definition from Garage into a stage 2 snapshot, then installs the plugins gh-plugins found that Yak can install and snapshots the template. The outcome (GET /runs/{runId}) has bytes, sha256, plugins, imageKey and packages. The web UI calls this after storing an upload.",
+        "parameters": [
+          {
+            "name": "ScriptId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ScriptId": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ScriptId is not a GUID"
+          },
+          "403": {
+            "description": "Caller cannot access this script"
+          },
+          "404": {
+            "description": "Script not found at the provider"
           }
         }
       }

@@ -20,7 +20,7 @@ apt-get install -y rhino-compute yak-cli
 echo "== directories and scripts"
 install -d -m 0755 /opt/definitions /opt/scripts /etc/rhino-compute
 install -d -m 0755 -o solver -g solver /var/log/rhino-compute
-for f in fetch-definition run-compute.sh wait-healthy.sh solve-one.sh; do
+for f in run-compute.sh wait-healthy.sh solve-one.sh; do
   install -m 0755 "$VM/$f" "/opt/scripts/$f"
 done
 

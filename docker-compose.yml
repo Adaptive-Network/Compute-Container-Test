@@ -1,6 +1,6 @@
-# Local stack: Postgres (Keycloak + the web UI's database), Keycloak, the mock script provider, and a Tailscale Funnel sidecar
-# that publishes the provider (https://$TS_HOST) and Keycloak (https://$TS_HOST:8443).
-# Usage: cp .env.example .env, fill in the compose section, then `docker compose up -d`.
+# Local stack: Postgres (Keycloak + the web UI's database), Keycloak, Garage (script storage), the mock script provider,
+# and a Tailscale Funnel sidecar that publishes the provider (https://$TS_HOST) and Keycloak (https://$TS_HOST:8443).
+# Usage: cp .env.example .env, fill in the compose section, `docker compose up -d`, then `bash garage/init.sh` once.
 services:
   postgres:
     image: postgres:17
@@ -36,19 +36,28 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  garage:
+    image: dxflrs/garage:v2.1.0
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET in .env (openssl rand -hex 32)}
+    volumes:
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - garagemeta:/var/lib/garage/meta
+      - garagedata:/var/lib/garage/data
+    ports: ["${GARAGE_PORT:-3900}:3900"]   # S3 API, used by the UI and the API on this machine
+
   provider:
     build: ./provider          # rebuild after changing provider code: docker compose up -d --build provider
     environment:
-      PROVIDER_SIGNING_KEY: ${PROVIDER_SIGNING_KEY:?set PROVIDER_SIGNING_KEY in .env}
-      PROVIDER_PUBLIC_URL: https://${TS_HOST}
       PROVIDER_JWKS_URL: http://keycloak:8080/realms/rhino/protocol/openid-connect/certs
       JWT_ISSUER: https://${TS_HOST}:8443/realms/rhino
       JWT_AUDIENCE: rhino-api
-      SCRIPTS_DIR: /app/provider/scripts
-    volumes:
-      - ./provider/scripts:/app/provider/scripts:ro   # add .gh files without rebuilding
+      GARAGE_ENDPOINT: http://garage:3900
+      GARAGE_BUCKET: ${GARAGE_BUCKET:-scripts}
+      GARAGE_READ_KEY_ID: ${GARAGE_READ_KEY_ID:-}
+      GARAGE_READ_SECRET: ${GARAGE_READ_SECRET:-}
     ports: ["${PROVIDER_PORT:-8787}:8787"]
-    depends_on: [keycloak]
+    depends_on: [keycloak, garage]
 
   tailscale:
     image: tailscale/tailscale:latest
@@ -67,3 +76,5 @@ services:
 volumes:
   pgdata:
   tsstate:
+  garagemeta:
+  garagedata:

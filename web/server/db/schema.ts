@@ -1,7 +1,7 @@
 // Drizzle schema: the source of truth for the UI's Postgres. Change it, then `pnpm db:generate` writes a
 // migration into server/db/migrations and `pnpm db:migrate` applies it. The API has no database.
 import { sql } from "drizzle-orm";
-import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import type { Pkg, Plugin } from "../../../src/events";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -14,6 +14,24 @@ export const scripts = pgTable("scripts", {
   plugins: jsonb("plugins").$type<Plugin[]>().notNull(),
   createdAt: createdAt(),
 });
+
+export type ScriptFileStatus = "running" | "ready" | "failed";
+
+/** Uploaded scripts. The file is stored in Garage as {scriptId}.gh|.ghx; the name is unique so the UI can show
+ *  names instead of IDs. `runId` is the upload pipeline run (base if missing → script → template). */
+export const scriptFiles = pgTable(
+  "script_files",
+  {
+    scriptId: uuid("script_id").primaryKey(),
+    fileName: text("file_name").notNull(),
+    sub: text("sub").notNull(),
+    status: text("status").$type<ScriptFileStatus>().notNull().default("running"),
+    runId: text("run_id"),
+    error: text("error"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("script_files_file_name").on(t.fileName)],
+);
 
 /** Stage 3 outcomes: templates a solve can boot from. `key` is the API's imageKey. */
 export const images = pgTable("images", {
@@ -51,7 +69,7 @@ export const batchPayloads = pgTable(
   (t) => [primaryKey({ columns: [t.batchId, t.n] })],
 );
 
-export type RunKind = "base" | "script" | "image" | "solve";
+export type RunKind = "base" | "script" | "image" | "solve" | "pipeline";
 export type RunStatus = "running" | "succeeded" | "failed";
 
 /** One row per API workflow run started from the UI: outcome, plus the timings for analytics and billing. */

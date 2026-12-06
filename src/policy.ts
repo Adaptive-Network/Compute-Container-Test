@@ -47,14 +47,8 @@ export const BASE_HOSTS = [
 export const YAK_HOSTS = ["yak.rhino3d.com", "files.mcneel.com"];
 
 const allow = (list: string[]) => Object.fromEntries(list.map((h) => [h, []]));
-const bearer = (token: string) => [{ transform: [{ headers: { Authorization: `Bearer ${token}` } }] }];
 
 export const basePolicy = (): NetworkPolicy => ({ allow: allow(BASE_HOSTS) });
-
-/** Stage 2: provider gets the caller's JWT injected by the firewall; download hosts are plain allow. */
-export const scriptPolicy = (providerUrl: string, downloadHosts: string[], jwt: string): NetworkPolicy => ({
-  allow: { ...allow(downloadHosts), [new URL(providerUrl).hostname]: bearer(jwt) },
-});
 
 /** Stage 3 only installs Yak packages; Compute doesn't run here any more (no /io capture). */
 export const pluginsPolicy = (): NetworkPolicy => ({ allow: allow(YAK_HOSTS) });

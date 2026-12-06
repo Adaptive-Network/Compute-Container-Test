@@ -2,7 +2,8 @@
 // Every run writes RunEvents (src/events.ts) to its stream, served as SSE at GET /runs/:runId/events, and
 // returns an outcome ({ status: "succeeded" | "failed", ... }) instead of throwing, so callers always get a body.
 import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
-import type { BaseOutcome, Failure, ImageOutcome, Pkg, RunEvent, ScriptOutcome, SolveOutcome, SolveTimings } from "../src/events.ts";
+import type { BaseOutcome, Failure, ImageOutcome, PipelineOutcome, Pkg, Plugin, RunEvent, ScriptOutcome, SolveOutcome, SolveTimings } from "../src/events.ts";
+import * as P from "../src/policy.ts";
 import { runName } from "../src/names.ts";
 import * as S from "../src/sandbox.ts";
 
@@ -65,29 +66,75 @@ async function finishStageStep(name: string, ok: boolean) {
   await S.finishStage(name, ok);
 }
 
-// ---- Stage 1: base -----------------------------------------------------------------
+// ---- Stage bodies ------------------------------------------------------------------
+// Shared by the single-stage workflows and the upload pipeline. Each emits its StageStarted/StageFinished, saves its
+// snapshot on success, deletes the sandbox on failure, and throws on failure.
 
-export async function baseBuild(): Promise<BaseOutcome> {
-  "use workflow";
-  const started = Date.now();
-  let name: string | undefined;
+/** Runs a workflow body, turning a throw into a Failed event plus a failure outcome, and always ends the stream. */
+async function settle<T>(body: () => Promise<T>): Promise<T | Failure> {
   try {
-    await emit({ type: "StageStarted", timestamp: started, step: "base" });
-    const base = await startBaseStep();
-    name = base.name;
-    const res = await waitForCommand(base.name, base.cmdId, S.LOGS.install, "install");
-    if (res.exitCode !== 0) throw new Error(`install.sh exited with ${res.exitCode}: ${S.tail(res.stderr || res.stdout, 2000)}`);
-    await finishStageStep(base.name, true);
-    await emit({ type: "StageFinished", timestamp: Date.now(), step: "base", durationMs: Date.now() - started });
-    return { status: "succeeded", base: base.name };
+    return await body();
   } catch (e) {
-    if (name) await finishStageStep(name, false);
     const f = failure(e);
     await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
     return f;
   } finally {
     await closeStream();
   }
+}
+
+async function buildBase() {
+  const started = Date.now();
+  await emit({ type: "StageStarted", timestamp: started, step: "base" });
+  const base = await startBaseStep();
+  try {
+    const res = await waitForCommand(base.name, base.cmdId, S.LOGS.install, "install");
+    if (res.exitCode !== 0) throw new Error(`install.sh exited with ${res.exitCode}: ${S.tail(res.stderr || res.stdout, 2000)}`);
+    await finishStageStep(base.name, true);
+  } catch (e) {
+    await finishStageStep(base.name, false);
+    throw e;
+  }
+  await emit({ type: "StageFinished", timestamp: Date.now(), step: "base", durationMs: Date.now() - started });
+  return base.name;
+}
+
+async function buildScript(scriptId: string) {
+  const started = Date.now();
+  await emit({ type: "StageStarted", timestamp: started, step: "script" });
+  const name = await createScriptStep(scriptId);
+  try {
+    const loaded = await loadDefinitionStep(name, scriptId);
+    const plugins = await listPluginsStep(name, loaded.path);
+    await finishStageStep(name, true);
+    await emit({ type: "StageFinished", timestamp: Date.now(), step: "script", durationMs: Date.now() - started });
+    return { ...loaded, plugins };
+  } catch (e) {
+    await finishStageStep(name, false);
+    throw e;
+  }
+}
+
+/** `name` is the image key (s3-{baseVersion}-{ScriptId}-{pluginsHash}). */
+async function buildImage(scriptId: string, pkgs: Pkg[], name: string) {
+  const started = Date.now();
+  await emit({ type: "StageStarted", timestamp: started, step: "plugins" });
+  try {
+    await createImageStep(scriptId, pkgs);
+    for (const pkg of pkgs) await installPackageStep(name, pkg);
+    await finishStageStep(name, true);
+  } catch (e) {
+    await finishStageStep(name, false);
+    throw e;
+  }
+  await emit({ type: "StageFinished", timestamp: Date.now(), step: "plugins", durationMs: Date.now() - started });
+}
+
+// ---- Stage 1: base -----------------------------------------------------------------
+
+export async function baseBuild(): Promise<BaseOutcome> {
+  "use workflow";
+  return settle(async () => ({ status: "succeeded" as const, base: await buildBase() }));
 }
 
 async function startBaseStep() {
@@ -99,33 +146,24 @@ async function startBaseStep() {
 
 // ---- Stage 2: script ---------------------------------------------------------------
 
-/** The stage sandbox is created by the route (it carries the caller's JWT in its network policy). */
-export async function scriptBuild(scriptId: string, name: string): Promise<ScriptOutcome> {
+export async function scriptBuild(scriptId: string): Promise<ScriptOutcome> {
   "use workflow";
-  const started = Date.now();
-  try {
-    await emit({ type: "StageStarted", timestamp: started, step: "script" });
-    const fetched = await fetchDefinitionStep(name, scriptId);
-    const plugins = await listPluginsStep(name, fetched.path);
-    await finishStageStep(name, true);
-    await emit({ type: "StageFinished", timestamp: Date.now(), step: "script", durationMs: Date.now() - started });
-    return { status: "succeeded", ScriptId: scriptId, ...fetched, plugins };
-  } catch (e) {
-    await finishStageStep(name, false);
-    const f = failure(e);
-    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
-    return f;
-  } finally {
-    await closeStream();
-  }
+  return settle(async () => ({ status: "succeeded" as const, ScriptId: scriptId, ...(await buildScript(scriptId)) }));
 }
 
-async function fetchDefinitionStep(name: string, scriptId: string) {
+async function createScriptStep(scriptId: string) {
+  "use step";
+  const name = await S.createScriptStage(scriptId);
+  await emit({ type: "SandboxReady", timestamp: Date.now(), sandbox: name });
+  return name;
+}
+
+async function loadDefinitionStep(name: string, scriptId: string) {
   "use step";
   try {
-    const fetched = await S.fetchDefinition(name, scriptId);
-    await emit({ type: "Log", timestamp: Date.now(), source: "script", line: `downloaded ${fetched.bytes} bytes, sha256 ${fetched.sha256}` });
-    return fetched;
+    const loaded = await S.loadDefinition(name, scriptId);
+    await emit({ type: "Log", timestamp: Date.now(), source: "script", line: `copied ${loaded.bytes} bytes from Garage, sha256 ${loaded.sha256}` });
+    return loaded;
   } catch (e) {
     fatal(e);
   }
@@ -147,22 +185,10 @@ async function listPluginsStep(name: string, path: string) {
 /** `name` is the image key (s3-{baseVersion}-{ScriptId}-{pluginsHash}), computed by the route. */
 export async function imageBuild(scriptId: string, pkgs: Pkg[], name: string): Promise<ImageOutcome> {
   "use workflow";
-  const started = Date.now();
-  try {
-    await emit({ type: "StageStarted", timestamp: started, step: "plugins" });
-    await createImageStep(scriptId, pkgs);
-    for (const pkg of pkgs) await installPackageStep(name, pkg);
-    await finishStageStep(name, true);
-    await emit({ type: "StageFinished", timestamp: Date.now(), step: "plugins", durationMs: Date.now() - started });
-    return { status: "succeeded", imageKey: name, packages: pkgs };
-  } catch (e) {
-    await finishStageStep(name, false);
-    const f = failure(e);
-    await emit({ type: "Failed", timestamp: Date.now(), error: f.error });
-    return f;
-  } finally {
-    await closeStream();
-  }
+  return settle(async () => {
+    await buildImage(scriptId, pkgs, name);
+    return { status: "succeeded" as const, imageKey: name, packages: pkgs };
+  });
 }
 
 async function createImageStep(scriptId: string, pkgs: Pkg[]) {
@@ -179,6 +205,42 @@ async function installPackageStep(name: string, pkg: Pkg) {
   } catch (e) {
     fatal(e);
   }
+}
+
+// ---- Upload pipeline: base (if missing) → script → template ---------------------------------
+
+/** Started for every uploaded script. One run, one event stream, so the UI follows all three stages in one place.
+ *  ponytail: two uploads that both find the base missing both build it, and the second deletes the first's
+ *  sandbox (createStage removes leftovers). Build the base once before uploading in parallel. */
+export async function scriptPipeline(scriptId: string): Promise<PipelineOutcome> {
+  "use workflow";
+  return settle(async () => {
+    if (!(await baseExistsStep())) await buildBase();
+    const script = await buildScript(scriptId);
+    const { packages, imageKey } = await planTemplateStep(scriptId, script.plugins);
+    await buildImage(scriptId, packages, imageKey);
+    return { status: "succeeded" as const, ScriptId: scriptId, ...script, imageKey, packages };
+  });
+}
+
+async function baseExistsStep() {
+  "use step";
+  const exists = await S.stageExists(S.baseName());
+  if (exists) await emit({ type: "Log", timestamp: Date.now(), source: "install", line: `${S.baseName()} already built, skipping the base stage` });
+  return exists;
+}
+
+/** Plugins gh-plugins found that Yak can install (a name and version), and the template key they give. */
+async function planTemplateStep(scriptId: string, plugins: Plugin[]) {
+  "use step";
+  const packages: Pkg[] = [];
+  const skipped: string[] = [];
+  for (const p of plugins) {
+    if (p.name && p.version && P.SAFE.test(p.name) && P.SAFE.test(p.version)) packages.push({ name: p.name, version: p.version });
+    else skipped.push(`${p.name ?? p.id ?? "unnamed"}@${p.version ?? "?"}`);
+  }
+  if (skipped.length) await emit({ type: "Log", timestamp: Date.now(), source: "yak", line: `not installable from Yak, skipped: ${skipped.join(", ")}` });
+  return { packages, imageKey: P.names.image(S.baseVersion(), scriptId, packages) };
 }
 
 // ---- Stage 4: solve ------------------------------------------------------------------

@@ -2,12 +2,12 @@
 import type { Run, RunEvent } from "~/composables/useApi";
 
 // One run: live event timeline and logs (SSE), status, timings (waiting for Rhino vs solving), Compute uptime,
-// and for solves the outputs once finished. Emits `done` with the stored row when the run finishes.
+// and for solves the raw Compute result once finished. Emits `done` with the stored row when the run finishes.
 const props = defineProps<{ runId: string }>();
 const emit = defineEmits<{ done: [run: Run] }>();
 const { api } = useApi();
 const run = ref<Run | null>(null);
-const outputs = ref<{ name: string; items: string[] }[] | null>(null);
+const result = ref<{ value: unknown } | null>(null);
 const loadError = ref("");
 const showLogs = ref(false);
 const { events, ended, connect, stop } = useRunEvents(() => props.runId);
@@ -67,7 +67,7 @@ async function load() {
     }
     if (run.value.kind === "solve" && run.value.hasResult) {
       const r = await api<{ result: unknown }>(`/runs/${props.runId}/result`);
-      outputs.value = readOutputs(r.result);
+      result.value = { value: r.result };
     }
     emit("done", run.value);
   } catch (e) {
@@ -81,7 +81,7 @@ watch(
   () => props.runId,
   () => {
     run.value = null;
-    outputs.value = null;
+    result.value = null;
     load();
     connect();
   },
@@ -129,14 +129,11 @@ onUnmounted(() => {
       <template #description><pre class="whitespace-pre-wrap text-xs">{{ run.error }}</pre></template>
     </UAlert>
 
-    <div v-if="outputs" class="space-y-3">
-      <div v-for="o in outputs" :key="o.name">
-        <p class="text-sm font-medium">{{ o.name }}</p>
-        <div class="mt-1 space-y-1">
-          <p v-for="(item, i) in o.items" :key="i" class="rounded-md bg-muted px-3 py-2 font-mono">{{ item }}</p>
-          <p v-if="!o.items.length" class="text-sm text-muted">Empty</p>
-        </div>
-      </div>
+    <div v-if="result">
+      <UTooltip text="Compute's /grasshopper response, unchanged: values[].ParamName and InnerTree, each item's data a JSON string">
+        <p class="text-sm font-medium">Result</p>
+      </UTooltip>
+      <RawJson :value="result.value" class="mt-1" />
     </div>
 
     <ol v-if="milestones.length" class="space-y-1 text-sm">

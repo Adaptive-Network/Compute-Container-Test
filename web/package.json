@@ -1,6 +1,7 @@
 {
   "name": "compute-container-web",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
     "dev": "nuxt dev --port 3100 --dotenv ../.env",
@@ -13,6 +14,7 @@
   "dependencies": {
     "@iconify-json/lucide": "^1.2.164",
     "@nuxt/ui": "^4.13.1",
+    "aws4fetch": "^1.0.20",
     "drizzle-orm": "^0.45.4",
     "jose": "^6.3.0",
     "nuxt": "^4.7.1",

@@ -1,6 +1,6 @@
 # Instructions
 
-Step by step, from a fresh machine to a first solve, then day-to-day tasks and troubleshooting. Each step ends with a **Check** so you know it worked before moving on. For what the system is and why, see [README.md](README.md).
+Step by step, from a fresh machine to a first solve (upload a script, then solve it by name), then day-to-day tasks and troubleshooting. Each step ends with a **Check** so you know it worked before moving on. For what the system is and why, see [README.md](README.md).
 
 Commands run from the repo root unless they say otherwise. The repo uses **pnpm** everywhere.
 
@@ -46,7 +46,7 @@ pnpm only runs the dependency build scripts listed under `pnpm.onlyBuiltDependen
 
 ### 4. Set up Tailscale Funnel
 
-The sandboxes run on Vercel, so they need public URLs to reach the script provider and Keycloak on your machine. Tailscale Funnel provides them. In the [Tailscale admin console](https://login.tailscale.com/admin):
+The API on Vercel needs public URLs to reach the script provider and Keycloak on your machine. Tailscale Funnel provides them. (Sandboxes never call back to your machine: the API copies each script into its sandbox.) In the [Tailscale admin console](https://login.tailscale.com/admin):
 
 1. **DNS:** turn on **MagicDNS** and **HTTPS Certificates**.
 2. **Access controls:** give your devices the `funnel` node attribute in the tailnet policy:
@@ -81,17 +81,19 @@ Fill it in. Replace `rhino-dev.example.ts.net` everywhere with your `TS_HOST`.
 | `CORE_HOUR_BILLING_TOKEN` | From step 5 |
 | `RHINO_COMPUTE_KEY` | Any long random string (e.g. `openssl rand -hex 32`) |
 | `SCRIPT_PROVIDER_URL` | `https://<TS_HOST>` |
-| `DOWNLOAD_HOST` | `<TS_HOST>` |
 | `SOLVE_ALLOW_HOSTS` | `cloudzoo.rhino3d.com` (leave: Rhino licensing) |
 | `SOLVE_TIMEOUT_MIN` | `45` (the Hobby plan's limit; higher on Pro) |
-| `BASE_IMAGE` | `rhino-base:noble` (step 10 builds it) |
+| `BASE_IMAGE` | `rhino-base:noble` (step 11 builds it) |
 | `BASE_VERSION` | `v1` for a fresh setup |
+| `GARAGE_ENDPOINT` | `http://localhost:3900` (leave, unless you set `GARAGE_PORT`) |
+| `GARAGE_BUCKET` | `scripts` (leave) |
+| `GARAGE_UI_KEY_ID`, `GARAGE_UI_SECRET`, `GARAGE_READ_KEY_ID`, `GARAGE_READ_SECRET` | Leave empty: step 8 fills them in |
 | `API_BASE` | `http://localhost:3000` (leave) |
 | `DATABASE_URL` | `postgres://postgres:dev@localhost:5432/app` (leave, unless you change the port) |
 | `POSTGRES_PASSWORD` | `dev` (leave, or change it here and in `DATABASE_URL`) |
 | `TS_AUTHKEY` | From step 4 |
 | `TS_HOST` | From step 4 |
-| `PROVIDER_SIGNING_KEY` | Any long random string |
+| `GARAGE_RPC_SECRET` | `openssl rand -hex 32` (exactly 64 hex characters) |
 | `KC_ADMIN_PASSWORD` | Any password, for the Keycloak admin console |
 | `KC_CLIENT_SECRET`, `KC_TEST_USER`, `KC_TEST_PASSWORD` | Only needed for `api.http`: copy them from `keycloak/realm.json` |
 
@@ -99,22 +101,42 @@ Fill it in. Replace `rhino-dev.example.ts.net` everywhere with your `TS_HOST`.
 
 ### 7. Start the local stack
 
-This starts Postgres (Keycloak's database and the UI's), Keycloak, the mock script provider, and the Tailscale sidecar.
+This starts Postgres (Keycloak's database and the UI's), Keycloak, Garage (where uploaded scripts are stored), the mock script provider, and the Tailscale sidecar.
 
 ```bash
 docker compose up -d --build
 ```
 
-If ports 5432, 8080 or 8787 are already taken, set `PG_PORT`, `KC_PORT` or `PROVIDER_PORT` in `.env` and run it again. If you change `PG_PORT`, also change the port in `DATABASE_URL`.
+If ports 5432, 8080, 8787 or 3900 are already taken, set `PG_PORT`, `KC_PORT`, `PROVIDER_PORT` or `GARAGE_PORT` in `.env` and run it again. If you change `PG_PORT`, also change the port in `DATABASE_URL`; if you change `GARAGE_PORT`, also change the port in `GARAGE_ENDPOINT`. (Another Garage already running on this machine is the usual reason 3900 is taken.)
 
 **Check:**
 ```bash
-docker compose ps                    # all four services "running"
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8787/scripts/11111111-1111-4111-8111-111111111111   # 401 (provider up, wants a token)
+docker compose ps                    # postgres, keycloak, garage, tailscale "running"; provider exits until step 8 gives it Garage keys
 curl -s https://<TS_HOST>:8443/realms/rhino | head -c 80; echo   # Keycloak realm JSON, through Funnel
 ```
 
-### 8. Create the UI's database tables
+### 8. Set up Garage
+
+Garage starts empty. This script gives the node its storage role, creates the `scripts` bucket and two access keys: `ui` (read and write, for uploads) and `reader` (read only, for the API and the provider). It writes the four `GARAGE_UI_*` / `GARAGE_READ_*` values into `.env` itself (the secrets aren't printed), so there's nothing to copy. It's safe to run again: it writes the same keys.
+
+```bash
+bash garage/init.sh
+```
+
+It works from any folder, and on Windows you can double-click it: the window stays open until you press Enter, so you can read the result. Then restart the provider so it picks up the keys:
+
+```bash
+docker compose up -d provider
+```
+
+**Check:**
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8787/scripts/11111111-1111-4111-8111-111111111111   # 401 (provider up, wants a token)
+docker compose exec garage /garage bucket info scripts   # lists keys "reader" (R) and "ui" (RW)
+```
+On Git Bash, prefix the `docker compose exec` command with `MSYS_NO_PATHCONV=1`.
+
+### 9. Create the UI's database tables
 
 ```bash
 pnpm -C web db:migrate
@@ -123,21 +145,21 @@ pnpm -C web db:migrate
 **Check:**
 ```bash
 docker compose exec postgres psql -U postgres -d app -c "\dt"
-# batch_payloads, batches, images, runs, scripts
+# batch_payloads, batches, images, runs, script_files, scripts
 ```
 
-### 9. Link the Vercel project
+### 10. Link the Vercel project
 
 ```bash
 vercel link          # choose or create the project; the name must be lowercase letters, digits and hyphens
 vercel env pull      # writes .env.local with VERCEL_OIDC_TOKEN, which local dev uses to create sandboxes
 ```
 
-Then add the API's variables to the project: **Project → Settings → Environment Variables**. They are `JWT_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE`, `CORE_HOUR_BILLING_TOKEN`, `RHINO_COMPUTE_KEY`, `SCRIPT_PROVIDER_URL`, `DOWNLOAD_HOST`, `SOLVE_ALLOW_HOSTS`, `SOLVE_TIMEOUT_MIN`, `BASE_IMAGE` and `BASE_VERSION`, with the same values as `.env`.
+Then add the API's variables to the project: **Project → Settings → Environment Variables**. They are `JWT_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE`, `CORE_HOUR_BILLING_TOKEN`, `RHINO_COMPUTE_KEY`, `SCRIPT_PROVIDER_URL`, `SOLVE_ALLOW_HOSTS`, `SOLVE_TIMEOUT_MIN`, `BASE_IMAGE`, `BASE_VERSION`, `GARAGE_BUCKET`, `GARAGE_READ_KEY_ID` and `GARAGE_READ_SECRET`, with the same values as `.env`. A deployed API also needs `GARAGE_ENDPOINT` set to a URL that reaches Garage from the internet; `localhost` only works with `pnpm dev:local`.
 
 **Check:** `.env.local` exists and contains `VERCEL_OIDC_TOKEN`.
 
-### 10. Build and push the sandbox image
+### 11. Build and push the sandbox image
 
 The base image is Ubuntu 24.04 with `curl`, `jq`, `sudo` and https apt mirrors (`image/Dockerfile`).
 
@@ -153,7 +175,7 @@ vercel vcr build docker image rhino-base:noble --push -- --provenance=false
 
 ## Part 2: Run it
 
-### 11. Start the API and the UI
+### 12. Start the API and the UI
 
 In two terminals:
 
@@ -168,48 +190,38 @@ curl http://localhost:3000/healthz    # ok
 ```
 Then open http://localhost:3100.
 
-### 12. Sign in
+### 13. Sign in
 
 Click **Sign in with Keycloak** and use the test user from `keycloak/realm.json` (`users[0]`).
 
 **Check:** your username shows in the top right.
 
-### 13. Build the base (once per `BASE_VERSION`)
+### 14. Upload the test script
 
-**Pipeline** tab → **Build base**.
+**Pipeline** tab → **Upload scripts**: drag `vm/gh-plugins/fixtures/test.gh` onto the drop zone (or click it and choose the file).
 
-This installs .NET, rhino-compute, Yak and the helper scripts into a sandbox, then snapshots it as `base-<BASE_VERSION>`. It takes several minutes, and the install log streams below the button.
+The UI stores the file in Garage under a new ScriptId and starts one pipeline run that does all three build stages:
 
-**Check:** the run badge shows **Succeeded**. If it fails on a blocked host, see [Troubleshooting](#troubleshooting).
+1. **Base** (`base-<BASE_VERSION>`): installs .NET, rhino-compute, Yak and the helper scripts, then snapshots. Only runs if the base doesn't exist yet, so the first upload takes several minutes and later ones skip it.
+2. **Script** (`s2-<v>-<ScriptId>`): the API copies the file from Garage into a sandbox with no network at all, lists the plugins it uses, and snapshots.
+3. **Plugins** (`s3-<v>-<ScriptId>-<hash>`, the template): installs the plugins it found that Yak can install, then snapshots.
 
-### 14. Download the script
+Click **Run** next to the upload to watch its events and logs. The Pipeline tab is just this list: there are no separate per-stage forms. Plugins with no Yak name or version are skipped and logged; such a script needs those plugins installed some other way (the API's `POST /scripts/:ScriptId/plugins` still takes an explicit package list).
 
-**Pipeline** tab, step 2: the test ScriptId `11111111-1111-4111-8111-111111111111` is already filled in. Click **Download**.
+**Check:** the upload's badge turns **ready**, a "test.gh is ready" toast appears, and the upload shows as **Selected**. File names are unique: uploading another `test.gh` is refused, so rename the file to upload a second copy.
 
-The definition is downloaded into a snapshot, `s2-<v>-<ScriptId>`, and the plugins it uses are listed.
+### 15. Solve
 
-**Check:** **Succeeded**, with the byte count and "No third-party plugins" (for the test script).
-
-### 15. Build the template
-
-**Pipeline** tab, step 3: add any Yak packages the script needs (none for the test script), then click **Build template**.
-
-This installs the plugins and snapshots the template, `s3-<v>-<ScriptId>-<hash>`. That name is the `imageKey`, and it's selected automatically.
-
-**Check:** a "Template ready" toast, and the template shows as **Selected**.
-
-### 16. Solve
-
-**Solve** tab: the example payload (`Name = "Jack"`) is pre-filled. Click **Solve**.
+**Solve** tab: choose **test.gh** in the script picker (it's already chosen if you just uploaded it). The example payload (`Name = "Jack"`) is pre-filled. Click **Solve**.
 
 A fresh sandbox boots from the template. The timeline shows *Sandbox ready → Rhino starting → Rhino ready → Script starting → Script finished*, then the output and timings appear. The sandbox is discarded afterwards.
 
 **Check:** the output reads `Hello, Jack` and the run shows **Succeeded**.
 
-### 17. Run a batch (optional)
+### 16. Run a batch (optional)
 
 **Batches** tab:
-1. Set **Concurrency** (how many sandboxes run at once), then **Create batch**.
+1. Choose a script by name, set **Concurrency** (how many sandboxes run at once), then **Create batch**.
 2. Paste a JSON array of payloads, then **Add payloads**.
 3. **Start batch.**
 
@@ -217,7 +229,7 @@ Keep the tab open: it moves the batch along as it polls.
 
 **Check:** the batch ends **Completed** (or **Completed With Errors**, with the failing rows marked ✕).
 
-### 18. Look at the analytics
+### 17. Look at the analytics
 
 **Runs** tab: **Waiting for Rhino vs solving** shows average sandbox boot, Rhino startup and solve times per template, and the share of time spent waiting.
 
@@ -231,17 +243,21 @@ Everything in `vm/` is baked into the base snapshot, and scripts and templates a
 
 1. Bump `BASE_VERSION` in `.env` (e.g. `v1` → `v2`), and in Vercel if you deploy.
 2. Restart `pnpm dev:local`.
-3. **Build base → Download → Build template** again. Snapshot names include the base version, so these rebuild on the new base without the Force boxes.
+3. Press **Rebuild** on each upload you still use. The first one also builds the new base (snapshot names include the base version, so nothing old is reused); the rest skip it. To avoid two uploads building the base at once, wait for the first rebuild to get past its base stage before starting the others.
 
 Old `base-*`, `s2-*` and `s3-*` sandboxes can be deleted in the Vercel dashboard.
 
 ### Rebuilding on the same base
 
-Tick **Force re-download** (step 2) or **Force rebuild** (step 3). Use this when the provider's file changed, or when a template build was broken.
+Press **Rebuild** on the upload. It rebuilds the script snapshot and the template from the file in Garage; the base is reused. Solves using that script fail while its template is being rebuilt.
 
-### Adding a definition to the mock provider
+### Adding a definition
 
-Put it at `provider/scripts/<ScriptId>.gh` (or `.ghx`), where the ScriptId is any GUID. The folder is mounted into the container, so there's no need to rebuild.
+Drag it onto **Upload scripts** on the Pipeline tab. It's stored in Garage as `<new ScriptId>.gh` (or `.ghx`), and its file name is recorded in the UI's `script_files` table, which only allows each name once. If its pipeline fails, fix the cause (the run's log says what) and press **Retry**: the file is kept, so there's no need to upload it again.
+
+### Sandbox size
+
+Every sandbox (build stages and solves) runs with **1 vCPU** (`VCPUS` in `src/sandbox.ts`). Vercel gives each vCPU 2 GB of memory. If base builds get too slow or solves run out of memory, raise `VCPUS`; it applies to new sandboxes straight away, no rebuild needed.
 
 ### Changing the UI database schema
 
@@ -282,9 +298,16 @@ pnpm -C web typecheck
 | Sign-in page says the client is invalid | Keycloak was first started before the `rhino-web` client existed (the realm is only imported on the first start) | In the Keycloak admin console (realm `rhino`), **Clients → Import client** with `keycloak/rhino-web-client.json` |
 | `Could not get credentials from OIDC context` | `.env.local` is missing or its OIDC token expired (they last about 12 hours) | `vercel env pull`, then restart `pnpm dev:local` |
 | `400 ScriptId must be a GUID` | The ScriptId field has stray characters, or an old value is saved in the browser | Re-enter the GUID, or run `localStorage.removeItem("rhino-workspace")` in the browser console and reload |
-| `400 imageKey … must be a template key` | A template ID from before the base version was added to the names | Rebuild the template (step 15); old templates can't be used |
+| `409 A script named "…" already exists` | File names are unique across uploads | Rename the file, or pick the existing upload from the list |
+| Upload fails: `GARAGE_UI_KEY_ID / GARAGE_UI_SECRET are not set` or `Garage returned 403` | Step 8's keys aren't in `.env`, or the UI was started before they were | Run `bash garage/init.sh` (it writes the keys into `.env`), then restart `pnpm -C web dev` |
+| Pipeline fails at `load definition`: `missing env var GARAGE_READ_KEY_ID` or `is not in Garage` | The API can't read Garage | Check the `GARAGE_READ_*` and `GARAGE_ENDPOINT` values in `.env` (and in Vercel if deployed), then restart `pnpm dev:local` |
+| `404 script not found at provider` | The provider can't see the file in Garage (or has no keys) | `docker compose up -d provider` after adding the keys; `docker compose logs provider` shows Garage errors |
+| `docker compose up` fails: `Bind for 0.0.0.0:3900 failed` | Another Garage (or anything else) already uses port 3900 | Set `GARAGE_PORT=3910` and `GARAGE_ENDPOINT=http://localhost:3910` in `.env` |
+| `garage/init.sh`: `exec: "C:/Program Files/Git/garage": no such file` | An old copy of the script without the Git Bash fix | `git pull`; the script sets `MSYS_NO_PATHCONV=1` |
+| `garage/init.sh`: `service "garage" is not running` | The stack isn't up, or Garage failed to start | `docker compose up -d`, then `docker compose logs garage` (a port clash on 3900 is the usual cause) |
+| `400 imageKey … must be a template key` | A template ID from before the base version was added to the names | Upload the script again (step 14); old templates can't be used |
 | Base build fails reaching a host | The stage's network allow-list is missing a host (the lists are still best guesses) | Add the host named in the install log to `BASE_HOSTS` (stage 1) or `YAK_HOSTS` (stage 3) in `src/policy.ts`, bump `BASE_VERSION`, rebuild |
-| 502 `… has no snapshot; build that stage first` | An earlier stage hasn't been built on the current `BASE_VERSION` | Run the earlier pipeline steps |
+| 502 `… has no snapshot; build that stage first` | An earlier stage hasn't been built on the current `BASE_VERSION` | Press **Rebuild** on the upload |
 | Solve fails with `Malformed JSON … values.values` | The template was built with old VM scripts | Bump `BASE_VERSION` and rebuild base → script → template |
 | The first solve in a sandbox takes about 10 s longer | Expected: rhino.compute loads Rhino in a child process on the first request, and that time is counted in **Solve** | Nothing to fix. The **Solve** tooltip explains it |
 | Batch stops progressing | Batches advance while the Batches tab polls | Keep the tab open, or press its refresh button |

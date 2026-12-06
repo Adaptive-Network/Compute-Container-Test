@@ -1,9 +1,9 @@
 // Run lifecycle on the UI side. The API only knows workflow runs; this file turns their outcomes into rows:
-// scripts, images (templates), solve timings and batch payload results. Batches are N solves, each in its own
+// scripts, images (templates), upload pipelines, solve timings and batch payload results. Batches are N solves, each in its own
 // sandbox, started by pumpBatch with at most `concurrency` running at once.
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
-import type { ImageOutcome, ScriptOutcome, SolveOutcome } from "../../../src/events";
-import { batches, batchPayloads, images, runs, scripts, type Run, type RunKind } from "../db/schema";
+import type { ImageOutcome, PipelineOutcome, ScriptOutcome, SolveOutcome } from "../../../src/events";
+import { batches, batchPayloads, images, runs, scriptFiles, scripts, type Run, type RunKind } from "../db/schema";
 import type { User } from "./auth";
 
 type ApiRun = { runId: string; status: string; outcome?: unknown };
@@ -63,6 +63,19 @@ async function applyOutcome(row: Run, outcome: Outcome) {
       const o = outcome as Extract<ImageOutcome, { status: "succeeded" }>;
       await tx.insert(images).values({ key: o.imageKey, scriptId: row.scriptId!, packages: o.packages })
         .onConflictDoUpdate({ target: images.key, set: { packages: o.packages, createdAt: new Date() } });
+    }
+    if (row.kind === "pipeline") {
+      if (outcome.status === "succeeded") {
+        const o = outcome as Extract<PipelineOutcome, { status: "succeeded" }>;
+        const values = { bytes: o.bytes, sha256: o.sha256, plugins: o.plugins };
+        await tx.insert(scripts).values({ scriptId: o.ScriptId, ...values })
+          .onConflictDoUpdate({ target: scripts.scriptId, set: { ...values, createdAt: new Date() } });
+        await tx.insert(images).values({ key: o.imageKey, scriptId: o.ScriptId, packages: o.packages })
+          .onConflictDoUpdate({ target: images.key, set: { packages: o.packages, createdAt: new Date() } });
+      }
+      await tx.update(scriptFiles)
+        .set({ status: outcome.status === "succeeded" ? "ready" : "failed", error: outcome.error ?? null })
+        .where(eq(scriptFiles.runId, row.runId));
     }
     if (row.kind === "solve") {
       const o = outcome as SolveOutcome;

@@ -39,6 +39,10 @@ export type ScriptOutcome =
   | { status: "succeeded"; ScriptId: string; path: string; bytes: number; sha256: string; plugins: Plugin[] }
   | Failure;
 export type ImageOutcome = { status: "succeeded"; imageKey: string; packages: Pkg[] } | Failure;
+/** Upload pipeline: base (if missing), then script, then template, in one run. */
+export type PipelineOutcome =
+  | { status: "succeeded"; ScriptId: string; path: string; bytes: number; sha256: string; plugins: Plugin[]; imageKey: string; packages: Pkg[] }
+  | Failure;
 
 export type Plugin = { name: string | null; version: string | null; author: string | null; id: string | null };
 export type Pkg = { name: string; version: string };

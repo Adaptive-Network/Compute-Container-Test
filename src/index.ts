@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { jwk } from "hono/jwk";
 import { streamSSE } from "hono/streaming";
 import { getRun, start } from "workflow/api";
-import { baseBuild, imageBuild, scriptBuild, solve } from "../workflows/stages.ts";
+import { baseBuild, imageBuild, scriptBuild, scriptPipeline, solve } from "../workflows/stages.ts";
 import * as P from "./policy.ts";
 import * as S from "./sandbox.ts";
 
@@ -47,7 +47,7 @@ async function body<T>(c: Context<Env>): Promise<T> {
 
 const guid = (v: unknown) => (typeof v === "string" && P.GUID.test(v) ? v.toLowerCase() : fail(400, "ScriptId must be a GUID"));
 
-/** Asks the provider whether the caller can access the script (requests a signed URL and discards it). */
+/** Asks the provider whether the caller can access the script (and whether it exists). */
 async function checkAccess(jwt: string, scriptId: string) {
   const r = await fetch(`${S.env("SCRIPT_PROVIDER_URL")}/scripts/${scriptId}`, { headers: { Authorization: `Bearer ${jwt}` } });
   await r.body?.cancel();
@@ -78,12 +78,20 @@ app.post("/images/base", async (c) => {
 app.post("/scripts", async (c) => {
   const { ScriptId } = await body<{ ScriptId?: unknown }>(c);
   const id = guid(ScriptId);
-  const jwt = jwtOf(c);
-  await checkAccess(jwt, id);
+  await checkAccess(jwtOf(c), id);
   if (!force(c) && (await S.stageExists(P.names.script(S.baseVersion(), id)))) return c.json({ ScriptId: id, cached: true });
-  // The sandbox is created here so the caller's JWT only ever lives in its network policy (see createScriptStage).
-  const name = await S.createScriptStage(id, jwt);
-  const run = await start(scriptBuild, [id, name]);
+  // The VM never fetches anything: the workflow copies the definition in from Garage, so no caller token is involved.
+  const run = await start(scriptBuild, [id]);
+  return c.json({ ScriptId: id, runId: run.runId }, 202);
+});
+
+// ---- Upload pipeline: base (if missing) → script → template, one run --------------------
+
+/** Started by the web UI after it stores an upload in Garage. The template's packages are the plugins the script uses. */
+app.post("/scripts/:ScriptId/pipeline", async (c) => {
+  const id = guid(c.req.param("ScriptId"));
+  await checkAccess(jwtOf(c), id);
+  const run = await start(scriptPipeline, [id]);
   return c.json({ ScriptId: id, runId: run.runId }, 202);
 });
 

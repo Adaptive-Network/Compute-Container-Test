@@ -26,10 +26,14 @@ export default defineNuxtConfig({
     jwtJwksUrl: process.env.JWT_JWKS_URL ?? `${keycloakIssuer}/protocol/openid-connect/certs`,
     jwtIssuer: process.env.JWT_ISSUER ?? keycloakIssuer,
     jwtAudience: process.env.JWT_AUDIENCE ?? "rhino-api",
+    // Garage (S3) for uploads; the `ui` key from garage/init.sh can write the bucket.
+    garageEndpoint: process.env.GARAGE_ENDPOINT ?? "http://localhost:3900",
+    garageBucket: process.env.GARAGE_BUCKET ?? "scripts",
+    garageKeyId: process.env.GARAGE_UI_KEY_ID ?? "",
+    garageSecret: process.env.GARAGE_UI_SECRET ?? "",
     public: {
       keycloakIssuer,
       keycloakClientId: process.env.KEYCLOAK_CLIENT_ID ?? "rhino-web",
-      defaultScriptId: "11111111-1111-4111-8111-111111111111",
     },
   },
 });

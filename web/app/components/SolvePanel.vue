@@ -1,9 +1,8 @@
 <script setup lang="ts">
-// One solve: pick a template, write the raw Compute payload, start. The API returns a runId straight away and
+// One solve: pick a script by name (its newest template), write the raw Compute payload, start. The API returns a runId straight away and
 // the solve runs in its own sandbox; RunView streams Rhino starting → script starting → script finished.
 const { api } = useApi();
 const { ws } = useWorkspace();
-const { images, refresh } = useImages();
 const onError = useErrorToast();
 const toast = useToast();
 
@@ -39,7 +38,6 @@ async function addToBatch() {
   }
 }
 
-onMounted(() => refresh().catch(() => {}));
 </script>
 
 <template>
@@ -48,25 +46,15 @@ onMounted(() => refresh().catch(() => {}));
       <template #header>
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="font-semibold">Payload</h2>
-          <UTooltip text="The template the solve boots from: the current script with its plugins installed">
-            <USelect
-              v-model="ws.imageKey"
-              :items="images.map((i) => i.imageKey)"
-              placeholder="Choose a template"
-              class="ml-auto min-w-0 flex-1 sm:max-w-sm"
-            />
-          </UTooltip>
-          <UTooltip text="Reload the templates built for the current script">
-            <UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" aria-label="Refresh templates" @click="refresh().catch(onError)" />
-          </UTooltip>
+          <ScriptPicker class="ml-auto sm:max-w-sm" />
         </div>
       </template>
 
       <div class="space-y-4">
-        <p v-if="!ws.imageKey" class="text-sm text-muted">Build or choose a template on the Pipeline tab first.</p>
+        <p v-if="!ws.imageKey" class="text-sm text-muted">Choose a script above, or upload one on the Pipeline tab.</p>
         <PayloadEditor v-model="text" />
         <div class="flex flex-wrap gap-2">
-          <UTooltip :text="!ws.imageKey ? 'Choose a template first' : 'error' in parsed ? 'Fix the payload JSON first' : 'Boot a fresh sandbox from the template and solve this payload. Events and the result appear on the right.'">
+          <UTooltip :text="!ws.imageKey ? 'Choose a script first' : 'error' in parsed ? 'Fix the payload JSON first' : 'Boot a fresh sandbox from the template and solve this payload. Events and the result appear on the right.'">
             <span class="inline-flex">
               <UButton icon="i-lucide-play" label="Solve" :loading="solving" :disabled="!ws.imageKey || 'error' in parsed" @click="solve" />
             </span>

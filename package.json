@@ -1,6 +1,7 @@
 {
   "name": "compute-container-test",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
     "embed-vm": "node scripts/embed-vm.mjs",
@@ -8,12 +9,13 @@
     "build": "pnpm embed-vm && nitro build",
     "provider": "node --env-file=.env provider/index.ts",
     "typecheck": "pnpm embed-vm && tsc --noEmit",
-    "test": "node --test src/*.test.ts provider/*.test.ts",
+    "test": "node --test src/*.test.ts web/server/*.test.ts",
     "dev:local": "pnpm embed-vm && node --env-file=.env --env-file-if-exists=.env.local node_modules/nitro/dist/cli/index.mjs dev --port 3000"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "@vercel/sandbox": "^5.2.0",
+    "aws4fetch": "^1.0.20",
     "hono": "^4.13.23",
     "nitro": "^3.0.261103-rc",
     "rollup": "^4.70.0",

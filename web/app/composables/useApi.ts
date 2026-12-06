@@ -3,17 +3,15 @@
 import type { RunEvent } from "../../../src/events";
 
 export type { RunEvent };
-export type Plugin = { name: string | null; version: string | null; author: string | null; id: string | null };
-export type Package = { name: string; version: string };
-export type GhItem = { type: string; data: string };
-export type GhValue = { ParamName: string; InnerTree: Record<string, GhItem[]> };
-export type Image = { imageKey: string; packages: Package[]; createdAt?: string };
-export type Script = { ScriptId: string; bytes: number; sha256: string; plugins: Plugin[] };
 export type Run = {
-  runId: string; kind: "base" | "script" | "image" | "solve"; status: "running" | "succeeded" | "failed"; error: string | null;
+  runId: string; kind: "base" | "script" | "image" | "solve" | "pipeline"; status: "running" | "succeeded" | "failed"; error: string | null;
   scriptId: string | null; imageKey: string | null; batchId: string | null; n: number | null;
   sandboxBootMs: number | null; rhinoStartupMs: number | null; solveMs: number | null; totalMs: number | null;
   computeStartedAt: string | null; computeEndedAt: string | null; createdAt: string; finishedAt: string | null; hasResult: boolean;
+};
+export type ScriptFile = {
+  scriptId: string; fileName: string; status: "running" | "ready" | "failed"; runId: string | null; error: string | null;
+  createdAt: string; imageKey: string | null;
 };
 export type Batch = {
   batchId: string; imageKey: string; status: string; concurrency: number;
@@ -30,10 +28,11 @@ export function useApi() {
   const { accessToken } = useAuth();
 
   async function api<T>(path: string, opts: { method?: string; body?: unknown; text?: boolean } = {}): Promise<T> {
+    const form = opts.body instanceof FormData; // multipart: the browser sets the content type and boundary
     const res = await fetch(`/api${path}`, {
       method: opts.method ?? (opts.body === undefined ? "GET" : "POST"),
-      headers: { Authorization: `Bearer ${await accessToken()}`, ...(opts.body === undefined ? {} : { "Content-Type": "application/json" }) },
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      headers: { Authorization: `Bearer ${await accessToken()}`, ...(opts.body === undefined || form ? {} : { "Content-Type": "application/json" }) },
+      body: opts.body === undefined ? undefined : form ? (opts.body as FormData) : JSON.stringify(opts.body),
     });
     if (opts.text && res.ok) return (await res.text()) as T;
     if (res.status === 204) return null as T;
@@ -62,30 +61,30 @@ export function useWorkspace() {
       }
     })();
     return {
-      scriptId: (saved.scriptId as string) ?? (useRuntimeConfig().public.defaultScriptId as string),
+      scriptId: (saved.scriptId as string) ?? "",
       imageKey: (saved.imageKey as string) ?? "",
       batchId: (saved.batchId as string) ?? "",
-      // In-flight pipeline runs, so a reload can reattach to them.
-      baseRunId: (saved.baseRunId as string) ?? "",
-      scriptRunId: (saved.scriptRunId as string) ?? "",
-      imageRunId: (saved.imageRunId as string) ?? "",
     };
   });
   watch(ws, (v) => localStorage.setItem("rhino-workspace", JSON.stringify(v)), { deep: true });
   return { ws };
 }
 
-/** Templates (stage-3 images) built for the current script; shared by the pipeline, solve and batch screens. */
-export function useImages() {
+/** Uploaded scripts (by file name), shared by the upload list and the script pickers on the Solve and Batches tabs. */
+export function useScriptFiles() {
   const { api } = useApi();
   const { ws } = useWorkspace();
-  const images = useState<Image[]>("images", () => []);
-  const selected = computed(() => images.value.find((i) => i.imageKey === ws.value.imageKey) ?? null);
+  const files = useState<ScriptFile[]>("scriptFiles", () => []);
+  const ready = computed(() => files.value.filter((f) => f.status === "ready" && f.imageKey));
   async function refresh() {
-    images.value = ws.value.scriptId ? await api<Image[]>(`/scripts/${ws.value.scriptId}/images`) : [];
-    if (!ws.value.imageKey && images.value[0]) ws.value.imageKey = images.value[0].imageKey;
+    files.value = await api<ScriptFile[]>("/script-files");
   }
-  return { images, selected, refresh };
+  /** Makes this script current: solves and batches use its newest template. */
+  function use(f: ScriptFile) {
+    ws.value.scriptId = f.scriptId;
+    if (f.imageKey) ws.value.imageKey = f.imageKey;
+  }
+  return { files, ready, refresh, use };
 }
 
 /** Toast for any thrown error, including the API's per-field validation errors. */

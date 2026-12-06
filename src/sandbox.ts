@@ -1,7 +1,9 @@
 // Sandbox stage operations. Every stage sandbox is created with its network policy already set.
 // Workflows (workflows/stages.ts) call these from steps and pass sandboxes around by name.
+import { createHash } from "node:crypto";
 import { APIError, Sandbox, type ExecutionContext, type NetworkPolicy } from "@vercel/sandbox";
 import type { Pkg, Plugin } from "./events.ts";
+import { getDefinition } from "./garage.ts";
 import * as P from "./policy.ts";
 import { vmAssets } from "./vm-assets.gen.ts";
 
@@ -11,7 +13,7 @@ export const env = (key: string) => {
   return v;
 };
 
-export const VCPUS = 4;
+export const VCPUS = 1; // every sandbox, build stages and solves alike
 const MIN = 60_000;
 const SOLVER_HOME = "/home/solver";
 const VM_SRC = "/opt/rhino-vm";
@@ -164,23 +166,24 @@ export async function startBase() {
 
 // ---- Stage 2: download script ---------------------------------------------------
 
-/** Runs inside the request, not the workflow: the caller's JWT goes into the network policy (the firewall adds it
- *  to provider requests), so it never enters the VM and is never stored in workflow run history. */
-export async function createScriptStage(scriptId: string, callerJwt: string) {
-  const policy = P.scriptPolicy(env("SCRIPT_PROVIDER_URL"), P.hosts(env("DOWNLOAD_HOST")), callerJwt);
+/** No network at all: the definition is copied in from Garage by the API (loadDefinition), not downloaded by the VM. */
+export async function createScriptStage(scriptId: string) {
   const name = P.names.script(baseVersion(), scriptId);
-  await createStage(name, { stage: baseName() }, policy, 15);
+  await createStage(name, { stage: baseName() }, "deny-all", 15);
   return name;
 }
 
-/** Downloads the definition, then drops the network to deny-all so the brokered JWT can't be used again. */
-export async function fetchDefinition(name: string, scriptId: string) {
+/** Reads the definition from Garage and writes it to /opt/definitions/{ScriptId}.gh|.ghx (root, 0644: `solver` can
+ *  read it but not change it). */
+export async function loadDefinition(name: string, scriptId: string) {
+  const file = await getDefinition(scriptId);
+  if (!file) throw new StageError("load definition", `${scriptId} is not in Garage; upload it first`);
+  const path = `/opt/definitions/${scriptId}.${file.ext}`;
   const box = await getBox(name);
-  const fetched = JSON.parse(lastLine(await sh(box, "fetch-definition", "/opt/scripts/fetch-definition", {
-    env: { SCRIPT_ID: scriptId, PROVIDER_URL: env("SCRIPT_PROVIDER_URL"), DOWNLOAD_HOST: env("DOWNLOAD_HOST"), DEST_DIR: "/opt/definitions" },
-  }))) as { path: string; bytes: number; sha256: string };
-  await box.updateNetworkPolicy("deny-all");
-  return fetched;
+  await sh(box, "prepare definitions", 'install -d -m 0755 /opt/definitions && rm -f /opt/definitions/"$ID".gh /opt/definitions/"$ID".ghx', { env: { ID: scriptId } });
+  await box.writeFiles([{ path, content: file.bytes }]);
+  await sh(box, "own definition", 'chown root:root "$DEF" && chmod 0644 "$DEF"', { env: { DEF: path } });
+  return { path, bytes: file.bytes.length, sha256: createHash("sha256").update(file.bytes).digest("hex") };
 }
 
 export async function listPlugins(name: string, path: string) {

@@ -1,7 +1,6 @@
 # Scripts that run inside Linux sandboxes and containers must keep LF endings.
 vm/** text eol=lf
 *.sh text eol=lf
-vm/fetch-definition text eol=lf
 # Grasshopper definitions are binary (.gh) or must be kept byte-for-byte (.ghx).
 *.gh binary
 *.ghx -text

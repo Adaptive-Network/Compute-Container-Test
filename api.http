@@ -8,8 +8,8 @@
 @keycloak = https://{{$dotenv TS_HOST}}:8443/realms/rhino
 @token = {{token.response.body.access_token}}
 
-# Test definition shipped in provider/scripts/
-@scriptId = 11111111-1111-4111-8111-111111111111
+# An uploaded script's ID: upload one in the UI (Pipeline tab), then hover its name to copy the ScriptId.
+@scriptId = REPLACE_WITH_SCRIPT_ID
 
 # Fill these in from earlier responses (the API is stateless, so you keep the IDs)
 @imageKey = s3-v1-11111111-1111-4111-8111-111111111111-REPLACE_ME
@@ -37,7 +37,12 @@ POST {{baseUrl}}/images/base
 Authorization: Bearer {{token}}
 
 
-### Stage 2: download the script and list its plugins (workflow). The outcome is on GET /runs/{runId}.
+### Upload pipeline: base (if missing) → script → template with its plugins, one workflow. Outcome has the imageKey.
+POST {{baseUrl}}/scripts/{{scriptId}}/pipeline
+Authorization: Bearer {{token}}
+
+
+### Stage 2: copy the script from Garage into a snapshot and list its plugins (workflow). The outcome is on GET /runs/{runId}.
 POST {{baseUrl}}/scripts
 Authorization: Bearer {{token}}
 Content-Type: application/json

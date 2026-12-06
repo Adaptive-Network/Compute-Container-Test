@@ -18,17 +18,6 @@ test("plugins hash ignores order and changes with versions", () => {
   assert.notEqual(P.pluginsHash([a]), P.pluginsHash([{ ...a, version: "1.1" }]));
 });
 
-test("script policy injects the JWT on the provider host even when it is also a download host", () => {
-  const policy = P.scriptPolicy("https://rhino-dev.x.ts.net", ["rhino-dev.x.ts.net", "bucket.s3.amazonaws.com"], "jwt123") as { allow: Record<string, unknown[]> };
-  assert.deepEqual(policy.allow["rhino-dev.x.ts.net"], [{ transform: [{ headers: { Authorization: "Bearer jwt123" } }] }]);
-  assert.deepEqual(policy.allow["bucket.s3.amazonaws.com"], []);
-});
-
-test("provider host drops the port (rules match the TLS hostname)", () => {
-  const policy = P.scriptPolicy("https://rhino-dev.x.ts.net:8443/api", [], "t") as { allow: Record<string, unknown> };
-  assert.deepEqual(Object.keys(policy.allow), ["rhino-dev.x.ts.net"]);
-});
-
 test("solve policy is deny-all with no hosts, allow-list otherwise", () => {
   assert.equal(P.solvePolicy([]), "deny-all");
   assert.deepEqual(P.solvePolicy(["license.mcneel.com"]), { allow: { "license.mcneel.com": [] } });

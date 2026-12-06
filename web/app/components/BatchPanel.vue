@@ -5,14 +5,13 @@ import type { Batch } from "~/composables/useApi";
 // payloads and results; polling GET /api/batches/:id stores finished solves and starts the next ones.
 const { api } = useApi();
 const { ws } = useWorkspace();
-const { images, refresh: refreshImages } = useImages();
 const onError = useErrorToast();
 const toast = useToast();
 
 const batch = ref<Batch | null>(null);
 const busy = ref("");
 const concurrency = ref(4);
-const results = ref<Record<number, { outputs: { name: string; items: string[] }[]; error: string | null }>>({});
+const results = ref<Record<number, { result: unknown; error: string | null }>>({});
 const openRun = ref("");
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -82,7 +81,7 @@ const start = () =>
 const showResult = (n: number) =>
   act(`result-${n}`, async () => {
     const r = await api<{ result: unknown; error: string | null }>(`/batches/${ws.value.batchId}/results/${n}`);
-    results.value[n] = { outputs: readOutputs(r.result), error: r.error };
+    results.value[n] = { result: r.result, error: r.error };
   });
 
 const showAllResults = () =>
@@ -90,7 +89,7 @@ const showAllResults = () =>
     for (const p of batch.value?.payloads ?? []) {
       if (p.status === "pending" || p.status === "running" || results.value[p.payloadId]) continue;
       const r = await api<{ result: unknown; error: string | null }>(`/batches/${ws.value.batchId}/results/${p.payloadId}`);
-      results.value[p.payloadId] = { outputs: readOutputs(r.result), error: r.error };
+      results.value[p.payloadId] = { result: r.result, error: r.error };
     }
   });
 
@@ -110,7 +109,6 @@ watch(
   },
   { immediate: true },
 );
-onMounted(() => refreshImages().catch(() => {}));
 onUnmounted(stopPolling);
 
 const counts = computed(() => {
@@ -132,16 +130,16 @@ const isOpen = computed(() => batch.value?.status === "open");
         <div class="min-w-0 flex-1">
           <h2 class="font-semibold">New batch</h2>
           <p class="text-sm text-muted">
-            Collect payloads, then solve each one in its own sandbox, a few at a time. Uses the selected template
-            <code v-if="ws.imageKey" class="text-xs">{{ ws.imageKey }}</code><span v-else>(choose one on the Pipeline tab)</span>.
+            Collect payloads, then solve each one in its own sandbox, a few at a time, using the chosen script's template.
           </p>
         </div>
+        <ScriptPicker class="w-full sm:max-w-xs" />
         <UFormField label="Concurrency" class="w-28">
           <UTooltip text="Most sandboxes running at once for this batch (1–20). Each payload gets its own sandbox.">
             <UInputNumber v-model="concurrency" :min="1" :max="20" />
           </UTooltip>
         </UFormField>
-        <UTooltip :text="ws.imageKey ? 'Create an empty batch for the selected template, then add payloads to it' : 'Choose a template on the Pipeline tab first'">
+        <UTooltip :text="ws.imageKey ? 'Create an empty batch for the chosen script, then add payloads to it' : 'Choose a script first (upload one on the Pipeline tab)'">
           <span class="inline-flex">
             <UButton icon="i-lucide-plus" label="Create batch" :disabled="!ws.imageKey" :loading="busy === 'create'" @click="create" />
           </span>
@@ -206,7 +204,7 @@ const isOpen = computed(() => batch.value?.status === "open");
                 <UButton icon="i-lucide-rocket" label="Start batch" :disabled="!isOpen || !counts.total" :loading="busy === 'start'" @click="start" />
               </span>
             </UTooltip>
-            <UTooltip v-if="counts.ok + counts.failed > 0" text="Load the outputs of every finished payload into the table">
+            <UTooltip v-if="counts.ok + counts.failed > 0" text="Load the raw result JSON of every finished payload into the table">
               <UButton
                 icon="i-lucide-eye"
                 color="neutral"
@@ -253,11 +251,9 @@ const isOpen = computed(() => batch.value?.status === "open");
                   <td class="px-3 py-2">
                     <template v-if="results[p.payloadId]">
                       <span v-if="results[p.payloadId]!.error" class="text-highlighted"><UIcon name="i-lucide-x" class="mr-1 size-3 align-middle" />{{ results[p.payloadId]!.error }}</span>
-                      <span v-for="o in results[p.payloadId]!.outputs" :key="o.name" class="mr-3">
-                        <span class="text-muted">{{ o.name }}:</span> <code>{{ o.items.join(", ") }}</code>
-                      </span>
+                      <RawJson v-else :value="results[p.payloadId]!.result" class="min-w-80" />
                     </template>
-                    <UTooltip v-else-if="p.status === 'succeeded' || p.status === 'failed'" text="Load this payload's outputs (or its error)">
+                    <UTooltip v-else-if="p.status === 'succeeded' || p.status === 'failed'" text="Load this payload's raw result JSON (or its error)">
                       <UButton size="xs" variant="link" color="neutral" label="Show" :loading="busy === `result-${p.payloadId}`" @click="showResult(p.payloadId)" />
                     </UTooltip>
                     <span v-else class="text-muted">—</span>

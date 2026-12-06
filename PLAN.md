@@ -14,10 +14,10 @@ Browser ──JWT──▶ Nuxt UI server (web/server) ──▶ Postgres (scrip
 
 - **Hono** with Vercel's zero-config detection: `src/index.ts` exports the app.
 - **Sandbox base image:** `ubuntu:noble` (Ubuntu 24.04, one of the two distros the guide tested). If Sandbox won't accept the public image, push a one-line `FROM ubuntu:noble` to Vercel Container Registry.
-- **Sandbox size:** 4 vCPU / 8 GB, matching the guide's suggested sizing.
+- **Sandbox size:** 1 vCPU (2 GB) for every sandbox, build stages and solves (`VCPUS` in `src/sandbox.ts`). Raise it if base builds are too slow or solves run out of memory.
 - **Compute is never exposed publicly.** No ports are opened. Every Compute call is `curl` inside the VM to `localhost:5000`.
 - **The network policy can only be changed from outside the VM,** by Hono or a workflow calling the SDK. Every sandbox is **created with its stage's policy already set** (`networkPolicy` passed to `create`), so it never boots with open internet.
-- **Every operation is a Vercel Workflow** (base, script, plugins, solve) and returns a `runId` straight away, so nothing is limited by the function time limit. While a workflow waits it is suspended and uses no compute.
+- **Every operation is a Vercel Workflow** (base, script, plugins, the upload pipeline, solve) and returns a `runId` straight away, so nothing is limited by the function time limit. While a workflow waits it is suspended and uses no compute.
 - **The API stores nothing.** Progress lives in the workflow run, templates live in sandbox snapshots (a stage "exists" if its sandbox has a snapshot), and callers keep the IDs they get back. Postgres moved to the UI.
 - **Events and logs** are written to each run's workflow stream and served as SSE at `GET /runs/:runId/events` (resumable with `Last-Event-ID`). Stream writes don't count toward the workflow's per-run event limit.
 
@@ -26,7 +26,7 @@ Browser ──JWT──▶ Nuxt UI server (web/server) ──▶ Postgres (scrip
 - **Incoming requests:** every route checks a JWT from the identity provider with `hono/jwk`, using `JWT_JWKS_URL`. It also checks `exp`, `iss` (`JWT_ISSUER`) and `aud` (`JWT_AUDIENCE`).
 - **Identity provider for the prototype:** Keycloak, run locally in Docker (see "Local dev stack" below). Hono only knows the three `JWT_*` env vars, so switching to Clerk, Auth0 or Cognito later is a config change.
 - **`sub` from the verified token (`c.get('jwtPayload')`) is used for:**
-  - **Access checks.** Snapshots are shared between users and keyed by `ScriptId`, so having a snapshot proves nothing about who may use it. Before any route boots or reuses a script's images (stage 2 reuse, stage 3, `/solves`), Hono asks the provider whether the caller can access that `ScriptId`. It does this by requesting the signed URL with the caller's JWT and throwing the URL away, or through a dedicated access-check endpoint if the provider adds one. 403 if denied.
+  - **Access checks.** Snapshots are shared between users and keyed by `ScriptId`, so having a snapshot proves nothing about who may use it. Before any route boots or reuses a script's images (stage 2 reuse, stage 3, `/solves`), Hono asks the provider whether the caller can access that `ScriptId`. It calls the provider's `GET /scripts/:ScriptId` with the caller's JWT. 403 if denied, 404 if the script doesn't exist.
   - Ownership of batches and runs, and billing attribution, in the **UI's** database (the UI server verifies the same JWT). The stateless API has no owner check on `runId`: run IDs are unguessable and act as the capability.
 - **The Core-Hour billing token** (`CORE_HOUR_BILLING_TOKEN`): Rhino reads it as `RHINO_TOKEN` from `/etc/rhino-compute/environment`. It is not a header on outbound requests. It's written into each solve sandbox **at boot** and is never baked into a snapshot, so rotating the token never needs a rebuild.
 - **`RHINO_COMPUTE_KEY`:** written into the same file at boot, and sent by the in-VM `curl` calls. Header name assumed to be `RhinoComputeKey` (verify).
@@ -42,7 +42,7 @@ const box  = await Sandbox.create({
   source: { type: "snapshot", snapshotId: prev.currentSnapshotId! },
   networkPolicy: policyForStage,
   keepLastSnapshots: { count: 1 },
-  resources: { vcpus: 4 },
+  resources: { vcpus: 1 },
 });
 // ...stage work...
 await box.stop(); // persistent → auto-snapshot → box.currentSnapshotId
@@ -53,7 +53,7 @@ So the Sandbox SDK tracks snapshots for us, with no table. A stage "exists" if `
 | # | Stage | Sandbox name | Boots from | Network policy | Output |
 |---|---|---|---|---|---|
 | 1 | Install Compute + Yak | `base-v1` | `ubuntu:noble` | Install hosts only (hardcoded) | S1, `snapshotExpiration: 0` |
-| 2 | Download script | `s2-{baseVersion}-{ScriptId}` | S1 | `SCRIPT_PROVIDER_URL` host (JWT added by brokering) + `DOWNLOAD_HOST` | S2 |
+| 2 | Copy in script | `s2-{baseVersion}-{ScriptId}` | S1 | `deny-all` (the API writes the file in from Garage) | S2 |
 | 3 | Install plugins (the **template**) | `s3-{baseVersion}-{ScriptId}-{pluginsHash}` | S2 | Yak hosts | S3 = `imageKey` |
 | 4 | Solve | `run-{runId}`, not persistent | S3 | `SOLVE_ALLOW_HOSTS` (empty = `deny-all`) | Workflow outcome (result + timings) |
 
@@ -67,35 +67,33 @@ So the Sandbox SDK tracks snapshots for us, with no table. A stage "exists" if `
 4. Create the unprivileged `solver` user with `sandbox.createUser("solver")`. It's stored in the snapshot, and every solve runs as this user (see stage 4).
 5. Create `/opt/definitions` (owned by root, `0755`).
 6. Build the plugin parser (see section 3a) with `dotnet publish` from source uploaded from `vm/gh-plugins/`, and install it at `/opt/scripts/gh-plugins`. It references the `GH_IO.dll` that ships with `rhino-compute`, so no NuGet download is needed.
-7. Install the fetch script at `/opt/scripts/fetch-definition` (owned by root, `0755`, so `solver` can't change it). The repo's copy is uploaded only here, so every sandbox built from S1 has the same script. Changing it (or anything in `vm/`) means bumping `BASE_VERSION` and rebuilding. Stage 2 and 3 names include the base version, so after a bump every script and template is rebuilt on the new base automatically; `?force=true` is only for rebuilding on the same base.
+7. Install the helper scripts in `/opt/scripts/` (owned by root, `0755`, so `solver` can't change them). The repo's copies are uploaded only here, so every sandbox built from S1 has the same scripts. Changing anything in `vm/` means bumping `BASE_VERSION` and rebuilding. Stage 2 and 3 names include the base version, so after a bump every script and template is rebuilt on the new base automatically; `?force=true` is only for rebuilding on the same base.
 8. `stop()` saves S1.
 
 Hosts allowed: the .NET install hosts, `mcneel-packages.s3.amazonaws.com`, and the https Ubuntu mirror. Confirm the exact list by running once and reading the failures.
 
-### Stage 2: script download (sandbox created in the request, then a workflow)
+### Stage 2: script (workflow)
 
-Request: `{ "ScriptId": "<guid>" }`. Checked against a GUID regex, 400 if it fails.
+Request: `{ "ScriptId": "<guid>" }`. Checked against a GUID regex, 400 if it fails. The route asks the provider whether the caller may use the script (section 2), then starts `scriptBuild`.
 
-1. Policy:
-   ```ts
-   { allow: {
-       [new URL(SCRIPT_PROVIDER_URL).host]: [{ transform: [{ headers: { Authorization: `Bearer ${callerJwt}` } }] }],
-       ...Object.fromEntries(DOWNLOAD_HOST.split(",").map(h => [h.trim(), []])),
-   } }
-   ```
-   The caller's JWT is added by the firewall and **never enters the VM**. The route creates the sandbox with this policy inside the request, then starts the `scriptBuild` workflow with only the sandbox name, so the JWT is never saved in workflow history. After the download the workflow switches the policy to `deny-all`.
-2. Run `/opt/scripts/fetch-definition` (installed in stage 1) with env vars `SCRIPT_ID`, `PROVIDER_URL`, `DOWNLOAD_HOST`, `DEST=/opt/definitions/{ScriptId}.gh` (owned by root, `0644`: the solver can read it but not change it).
-3. The script (**you write it; the repo ships a stub that exits 1**):
-   - calls the provider (unauthenticated from the script's side; the firewall adds the JWT) and gets back a signed URL,
-   - checks the signed URL's host against `DOWNLOAD_HOST`, with a clear error if it doesn't match,
-   - downloads with a size cap and timeout, checks it's a `.gh`/`.ghx`, and moves it into `DEST`,
-   - prints `{ bytes, sha256 }` on stdout. It never logs the signed URL.
-4. Run `/opt/scripts/gh-plugins /opt/definitions/{ScriptId}.gh`, which needs no network, so the caller knows which plugins to send to stage 3.
-5. `stop()` saves S2.
+1. Create `s2-{baseVersion}-{ScriptId}` from S1 with policy **`deny-all`**. The VM never fetches anything, so no caller token or storage key is involved and nothing needs brokering.
+2. In a workflow step outside the VM, read `{ScriptId}.gh` (or `.ghx`) from Garage with the read-only `reader` key (`src/garage.ts`, 100 MB cap), and write it into the sandbox as `/opt/definitions/{ScriptId}.gh|.ghx` (owned by root, `0644`: the solver can read it but not change it). The step computes bytes and sha256 from the same buffer.
+3. Run `/opt/scripts/gh-plugins` on it (no network needed), so the caller knows which plugins to send to stage 3.
+4. `stop()` saves S2.
 
 Stage 2 response: `202 { ScriptId, runId }`. The workflow outcome (`GET /runs/:runId`) is `{ status, ScriptId, path, bytes, sha256, plugins: [{ name, version, author, id }] }`.
 
-Open question: does the provider accept the IdP token's `aud` as-is, or does it need token exchange first?
+Why not let the VM download it? Uploads start the whole pipeline as one workflow (below), which may spend many minutes building the base first. A caller JWT in the stage 2 network policy would have expired by then, and passing it into the workflow would store it in run history. Copying the file in from outside avoids both.
+
+### Upload pipeline: base (if missing) → script → template (workflow)
+
+`POST /scripts/:ScriptId/pipeline` starts `scriptPipeline`, one run with one event stream:
+
+1. If `base-{v}` has no snapshot, build it (same steps as stage 1); otherwise log that it's skipped.
+2. Stage 2 as above.
+3. Packages = the plugins `gh-plugins` found that have a Yak-safe name and version; others are skipped with a log line. The template key is computed from them, then stage 3 runs.
+
+Outcome: the stage 2 fields plus `{ imageKey, packages }`. The web UI starts it after storing an upload in Garage; the UI records the outcome (scripts, images and the upload's status) when it next syncs the run. ponytail: two uploads that both find the base missing build it twice, and the second deletes the first's sandbox; build the base once before parallel uploads.
 
 ### Stage 3: plugins → template (workflow)
 
@@ -148,6 +146,7 @@ All routes need the JWT. Every operation is a workflow and returns `202` with a 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/images/base` | — | `{ runId }` |
+| POST | `/scripts/:ScriptId/pipeline` | — | `{ ScriptId, runId }`: base (if missing) → script → template |
 | POST | `/scripts` | `{ ScriptId }` | `{ ScriptId, runId }`, or `{ cached: true }` if S2 exists (`?force=true` rebuilds) |
 | POST | `/scripts/:ScriptId/plugins` | `{ packages: [{ name, version }] }` | `{ imageKey, runId }`, or `{ imageKey, cached: true }` |
 | POST | `/solves?imageKey=…` | raw Compute payload | `{ runId }` (start) |
@@ -161,6 +160,7 @@ All routes need the JWT. Every operation is a workflow and returns `202` with a 
 
 The API has no database. The UI's server (`web/server/`) uses **Drizzle** (`drizzle-orm` on the `postgres` driver) with `DATABASE_URL`. The schema is `web/server/db/schema.ts`; `drizzle-kit generate` writes SQL migrations to `web/server/db/migrations` and `drizzle-kit migrate` applies them:
 
+- `script_files`: uploads: `script_id`, `file_name` (**unique index**, so the UI can show names instead of IDs), `sub`, `status` (running/ready/failed), the pipeline `run_id` and its error. The file itself is in Garage as `{script_id}.gh|.ghx`.
 - `scripts`: stage 2 outcomes (bytes, sha256, plugins)
 - `images`: templates (`key` = imageKey, packages)
 - `runs`: one row per workflow run started from the UI, with `sub`, status, result, and the timings (`sandbox_boot_ms`, `rhino_startup_ms`, `solve_ms`, `total_ms`) and compute window used for analytics and billing
@@ -174,6 +174,7 @@ The UI server stores a run's outcome the first time it sees the run finished (`G
 |---|---|---|---|
 | `postgres` | `postgres:17` | 5432 | Databases `app` and `keycloak`, both created by an init script |
 | `keycloak` | `quay.io/keycloak/keycloak` | 8080 | `start-dev --import-realm`, stores its data in the `keycloak` database. `KC_HOSTNAME=https://${TS_HOST}:8443`, `KC_PROXY_HEADERS=xforwarded`, `KC_HTTP_ENABLED=true` |
+| `garage` | `dxflrs/garage:v2.1.0` | 3900 (`GARAGE_PORT`) | S3 store for uploaded scripts, single node, config `garage/garage.toml`. `garage/init.sh` creates the `scripts` bucket and the `ui` (read/write) and `reader` (read-only) keys |
 | `provider` | `node:24` running `provider/index.ts` | 8787 | Mock script provider (see below) |
 | `tailscale` | `tailscale/tailscale` | — | Funnel sidecar: `TS_AUTHKEY`, `TS_HOSTNAME=rhino-dev`, and `TS_SERVE_CONFIG=/config/serve.json` |
 
@@ -199,7 +200,7 @@ Funnel gives each machine one public hostname (`rhino-dev.<tailnet>.ts.net`, cal
 | `https://${TS_HOST}` (443) | `provider:8787` |
 | `https://${TS_HOST}:8443` | `keycloak:8080` |
 
-- **Both the sandbox and a deployed Hono can now reach both services:** the sandbox calls the provider, and Hono fetches Keycloak's JWKS.
+- **A deployed Hono can reach both services:** it calls the provider for access checks and fetches Keycloak's JWKS. Sandboxes never call back. Garage isn't published; a deployed API needs `GARAGE_ENDPOINT` to reach it some other way.
 - **The Keycloak issuer must be the public URL.** `KC_HOSTNAME` pins `iss` to `https://${TS_HOST}:8443/realms/rhino`, whether tokens are requested through localhost or through the Funnel. So `JWT_ISSUER` and `JWT_JWKS_URL` use the public URL everywhere.
 - **The provider checks tokens against Keycloak's JWKS inside Docker** (`http://keycloak:8080/...`), and checks `iss` against the public URL.
 - **One-time tailnet setup (yours):** turn on HTTPS certificates and MagicDNS, give the node the `funnel` attribute in the tailnet policy, and create an auth key and put it in `.env` as `TS_AUTHKEY`.
@@ -207,14 +208,9 @@ Funnel gives each machine one public hostname (`rhino-dev.<tailnet>.ts.net`, cal
 
 ### Mock script provider (`provider/index.ts`)
 
-A Hono app (`@hono/node-server`) with **one endpoint** that runs the full signed-URL flow:
+A Hono app (`@hono/node-server`) with one endpoint, the access check (section 2):
 
-`GET /scripts/:ScriptId`
-- **Without `sig`:** requires a Keycloak JWT (checked with `hono/jwk`) and checks `ScriptId` is a GUID. If `provider/scripts/{ScriptId}.gh` exists, it returns `{ "url": "https://${TS_HOST}/scripts/{ScriptId}?exp=<unix+300>&sig=<HMAC-SHA256(PROVIDER_SIGNING_KEY, id.exp)>" }`, otherwise 404.
-- **With `sig` and `exp`:** no JWT needed. It checks the HMAC with `timingSafeEqual` and that the link hasn't expired, then streams the file as `application/octet-stream`.
-- **So for local runs,** `SCRIPT_PROVIDER_URL=https://${TS_HOST}` and `DOWNLOAD_HOST=${TS_HOST}`. The firewall adds the JWT to the download request too, since it's the same host, and the provider ignores it when `sig` is present.
-- **The access check** (section 2) uses the same call without following the URL.
-- **Check:** `provider/index.test.ts` (`node:test`) covers a valid signature, a tampered signature, and an expired link.
+`GET /scripts/:ScriptId` requires a Keycloak JWT and a GUID, then HEADs `{ScriptId}.gh` and `.ghx` in Garage with the `reader` key: `200 { ScriptId }` if one exists, otherwise 404. ponytail: any valid token may use any script; a real provider checks ownership here.
 
 ## 7. Environment variables
 
@@ -223,10 +219,12 @@ A Hono app (`@hono/node-server`) with **one endpoint** that runs the full signed
 | `JWT_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE` | Checking the incoming JWT against the IdP. Locally: `http://localhost:8080/realms/rhino/protocol/openid-connect/certs`, `http://localhost:8080/realms/rhino`, `rhino-api` |
 | `CORE_HOUR_BILLING_TOKEN` | Written as `RHINO_TOKEN` at Compute boot |
 | `RHINO_COMPUTE_KEY` | Compute's API key (only used inside the VM) |
-| `SCRIPT_PROVIDER_URL` | Provider API; its host is the brokered rule in stage 2 |
-| `DOWNLOAD_HOST` | Signed-URL storage host(s), comma-separated. Locally: `${TS_HOST}` |
+| `SCRIPT_PROVIDER_URL` | Provider API, for access checks |
+| `GARAGE_ENDPOINT`, `GARAGE_BUCKET` | Garage's S3 URL (from the API and the UI) and bucket |
+| `GARAGE_READ_KEY_ID`, `GARAGE_READ_SECRET` | Read-only key: API (copies scripts into sandboxes) and provider |
+| `GARAGE_UI_KEY_ID`, `GARAGE_UI_SECRET` | Read/write key: web UI uploads |
+| `GARAGE_RPC_SECRET`, `GARAGE_PORT` | Garage node secret and host port (compose only) |
 | `TS_AUTHKEY`, `TS_HOST` | Tailscale sidecar auth key and its public hostname (compose only) |
-| `PROVIDER_SIGNING_KEY` | Mock provider's key for signing download links (compose only) |
 | `SOLVE_ALLOW_HOSTS` | Hosts allowed while Compute runs (licensing); empty = `deny-all` |
 | `SOLVE_TIMEOUT_MIN` | Lifetime of each solve sandbox (default 45) |
 | `API_BASE`, `DATABASE_URL` | Web UI only: where the API is, and its Postgres |
@@ -238,28 +236,28 @@ Sandbox SDK auth uses the deployment's OIDC token on Vercel. Locally, `vercel li
 ```
 src/index.ts         Hono app, JWT middleware, routes, SSE (no database)
 src/sandbox.ts       sh() helper, stage operations, log reading, Compute lifecycle
+src/garage.ts        reads uploaded definitions from Garage
 src/policy.ts        sandbox names + network policies (pure)
 src/names.ts         run sandbox name (no Node imports: used inside workflow bodies)
 src/events.ts        RunEvent and outcome types, shared with web/
 src/policy.test.ts   node:test: names + policies
-workflows/stages.ts  baseBuild, scriptBuild, imageBuild, solve
+workflows/stages.ts  baseBuild, scriptBuild, imageBuild, scriptPipeline, solve
 vm/install.sh        stage 1
-vm/fetch-definition  installed in stage 1 at /opt/scripts/ (stub; you write the real one)
 vm/run-compute.sh    compute start wrapper
 vm/wait-healthy.sh   polls /healthcheck
 vm/solve-one.sh      single solve (raw payload + algo)
 vm/gh-plugins/       .gh/.ghx plugin parser (C#, built in stage 1)
 web/                 Nuxt UI; web/server owns Postgres via Drizzle (server/db/schema.ts + migrations), batches, analytics
-provider/index.ts    mock script provider (one endpoint)
-provider/scripts/    .gh files served by the mock, named {ScriptId}.gh
+provider/index.ts    mock script provider (one endpoint: access check against Garage)
+garage/              garage.toml + init.sh (bucket and keys)
 tailscale/serve.json Funnel config
-docker-compose.yml   postgres + keycloak + provider + tailscale
+docker-compose.yml   postgres + keycloak + garage + provider + tailscale
 keycloak/realm.json  realm, clients, test user
 postgres/init.sql    creates app (UI) + keycloak databases
 .env.example
 ```
 
-Dependencies: `hono`, `@vercel/sandbox`, `workflow`, `@hono/node-server` (mock provider). The UI adds `drizzle-orm` + `postgres`, `drizzle-kit` (dev) and `jose`.
+Dependencies: `hono`, `@vercel/sandbox`, `workflow`, `aws4fetch` (Garage S3 signing, also in the UI and provider), `@hono/node-server` (mock provider). The UI adds `drizzle-orm` + `postgres`, `drizzle-kit` (dev) and `jose`.
 
 ## 9. To verify on the first real run
 
@@ -275,7 +273,6 @@ Not covered by the guide or the docs:
 - [ ] Whether `pointer` can be a local file path (would avoid base64-encoding the definition on every solve)
 - [ ] `yak install` version syntax on Linux
 - [ ] Provider accepts the IdP token's `aud`, or token exchange is needed
-- [ ] Allow-list supports wildcard domains (otherwise list exact hosts in `DOWNLOAD_HOST`)
 - [x] Vercel Workflow integration with a Hono project (Nitro + `workflow/nitro`; built and run on the local workflow backend)
 - [x] Polling a detached command and reading `compute.log` from a workflow step on a real sandbox (`getCommand` + `wait` with a timeout): Compute's log streamed as `Log` events, and a finished solve was collected with its result
 - [ ] How Core-Hour billing applies on Linux (the billing docs only describe Windows Server)
@@ -292,42 +289,44 @@ Not covered by the guide or the docs:
 - **No owner check on `runId` in the API.** It has no database; run IDs are unguessable and act as the capability. The UI enforces ownership. Upgrade: record `sub` in a start hook's metadata and check it.
 - **Batches only advance while someone polls** `GET /api/batches/:id` (the Batches tab does every 4 s). Upgrade: a cron or queue consumer that runs `pumpBatch`.
 - **Stage order** is script → plugins. If plugin sets are shared across many scripts, plugins → script reuses more snapshots.
-- **Session limits:** Hobby allows 45-minute sessions and 4 vCPUs; Pro allows 24 hours and 8 vCPUs.
+- **Session limits:** Hobby allows 45-minute sessions; Pro allows 24 hours. Sandboxes use 1 vCPU each.
+- **Uploads can't be deleted or renamed** from the UI yet, so a file name stays taken. Add a delete route (Garage object + row) when it's needed.
 - **No admin check on `/images/base`.** Add a role check on a JWT claim before anyone else gets access.
 
 ## Appendix: diagrams
 
 Detail diagrams moved from the README (which keeps the overview, the stage pipeline and the solve sequence).
 
-### A1. Swimlane: downloading a script (stage 2)
+### A1. Swimlane: uploading a script (the pipeline)
 
-The sandbox is created inside the request so the caller's JWT only ever lives in the network policy. The workflow does the rest.
+The UI stores the file and starts one workflow; the API copies the file into a sandbox that has no network.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  actor C as Client
+  actor U as Browser
+  participant UI as UI server
+  participant G as Garage
   participant API as Hono API
   participant P as Script provider
-  participant WF as Workflow (scriptBuild)
-  box Vercel Sandbox s2-v-ScriptId
-    participant FW as Firewall
-    participant VM as fetch-definition / gh-plugins
-  end
+  participant WF as Workflow (scriptPipeline)
+  participant S2 as Sandbox s2-v-ScriptId (deny-all)
 
-  C->>API: POST /scripts { ScriptId } + JWT
-  API->>P: GET /scripts/:id (caller JWT) as access check
-  API->>FW: create from S1, policy: provider + JWT, DOWNLOAD_HOST
-  API->>WF: start(scriptBuild, [ScriptId, name])
-  API-->>C: 202 { runId }
-  WF->>VM: fetch-definition
-  VM->>FW: GET provider /scripts/:id (no token)
-  FW->>P: same + Authorization: Bearer JWT
-  P-->>VM: signed URL, then .gh bytes
-  WF->>FW: policy → deny-all
-  WF->>VM: gh-plugins
-  WF->>FW: stop, which saves snapshot S2
-  C->>API: GET /runs/:runId → outcome { bytes, sha256, plugins }
+  U->>UI: POST /api/scripts/upload (file) + JWT
+  UI->>UI: insert script_files (unique file_name)
+  UI->>G: PUT {ScriptId}.gh (ui key)
+  UI->>API: POST /scripts/:id/pipeline + JWT
+  API->>P: GET /scripts/:id (access check)
+  P->>G: HEAD {ScriptId}.gh (reader key)
+  API->>WF: start(scriptPipeline, [ScriptId])
+  API-->>UI: 202 { runId }
+  WF->>WF: base exists? else build base
+  WF->>S2: create from S1
+  WF->>G: GET {ScriptId}.gh (reader key)
+  WF->>S2: write /opt/definitions/{ScriptId}.gh, gh-plugins
+  WF->>S2: stop, which saves S2
+  WF->>WF: stage 3 with the installable plugins → imageKey
+  UI->>API: GET /runs/:runId → outcome; UI marks the upload ready
 ```
 
 ### A2. Swimlane: a batch (in the UI)
@@ -364,10 +363,18 @@ sequenceDiagram
 
 ```mermaid
 erDiagram
+  script_files ||--o| scripts : "uploaded as"
   scripts ||--o{ images : "built from"
   batches ||--|{ batch_payloads : contains
   batches ||--o{ runs : "solved by"
 
+  script_files {
+    uuid script_id PK
+    text file_name UK
+    text sub
+    text status
+    text run_id
+  }
   scripts {
     uuid script_id PK
     int bytes
@@ -445,6 +452,7 @@ flowchart LR
   end
   subgraph compose["docker compose"]
     ts["tailscale<br/>Funnel :443, :8443"]
+    garage[("garage :3900<br/>bucket: scripts")]
     prov["provider :8787"]
     kc["keycloak :8080"]
     pg[("postgres :5432<br/>dbs: app (UI), keycloak")]
@@ -452,7 +460,6 @@ flowchart LR
   dev["pnpm dev:local<br/>API on :3000"]
   web["pnpm -C web dev<br/>UI on :3100"]
 
-  sbx -- "https://TS_HOST" --> ts
   vapi -- "https://TS_HOST:8443 (JWKS)" --> ts
   ts -- ":443" --> prov
   ts -- ":8443" --> kc
@@ -461,4 +468,8 @@ flowchart LR
   web -- "SQL" --> pg
   web -- "localhost" --> dev
   dev -- "JWKS" --> ts
+  web -- "upload (ui key)" --> garage
+  dev -- "read script (reader key)" --> garage
+  prov -- "exists? (reader key)" --> garage
+  dev -- "SDK: write script into sandbox" --> sbx
 ```

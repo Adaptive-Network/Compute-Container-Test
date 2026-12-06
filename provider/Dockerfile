@@ -7,6 +7,6 @@ RUN corepack enable
 WORKDIR /app/provider
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --prod --frozen-lockfile
-COPY index.ts sign.ts ./
+COPY index.ts ./
 EXPOSE 8787
 CMD ["node", "index.ts"]
