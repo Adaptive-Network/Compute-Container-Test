@@ -294,3 +294,171 @@ Not covered by the guide or the docs:
 - **Stage order** is script → plugins. If plugin sets are shared across many scripts, plugins → script reuses more snapshots.
 - **Session limits:** Hobby allows 45-minute sessions and 4 vCPUs; Pro allows 24 hours and 8 vCPUs.
 - **No admin check on `/images/base`.** Add a role check on a JWT claim before anyone else gets access.
+
+## Appendix: diagrams
+
+Detail diagrams moved from the README (which keeps the overview, the stage pipeline and the solve sequence).
+
+### A1. Swimlane: downloading a script (stage 2)
+
+The sandbox is created inside the request so the caller's JWT only ever lives in the network policy. The workflow does the rest.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor C as Client
+  participant API as Hono API
+  participant P as Script provider
+  participant WF as Workflow (scriptBuild)
+  box Vercel Sandbox s2-v-ScriptId
+    participant FW as Firewall
+    participant VM as fetch-definition / gh-plugins
+  end
+
+  C->>API: POST /scripts { ScriptId } + JWT
+  API->>P: GET /scripts/:id (caller JWT) as access check
+  API->>FW: create from S1, policy: provider + JWT, DOWNLOAD_HOST
+  API->>WF: start(scriptBuild, [ScriptId, name])
+  API-->>C: 202 { runId }
+  WF->>VM: fetch-definition
+  VM->>FW: GET provider /scripts/:id (no token)
+  FW->>P: same + Authorization: Bearer JWT
+  P-->>VM: signed URL, then .gh bytes
+  WF->>FW: policy → deny-all
+  WF->>VM: gh-plugins
+  WF->>FW: stop, which saves snapshot S2
+  C->>API: GET /runs/:runId → outcome { bytes, sha256, plugins }
+```
+
+### A2. Swimlane: a batch (in the UI)
+
+A batch is just many solves. The UI server stores the payloads and starts at most `concurrency` solves at a time; each poll of the batch stores finished solves and starts the next ones.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor B as Browser
+  participant UI as UI server
+  participant DB as Postgres
+  participant API as Hono API
+
+  B->>UI: POST /api/batches { imageKey, concurrency }
+  B->>UI: POST /api/batches/:id/payloads { payloads }
+  UI->>DB: insert batch_payloads (pending)
+  B->>UI: POST /api/batches/:id/start
+  UI->>DB: lock batch (running)
+  loop pump: until concurrency solves are running
+    UI->>API: POST /solves (raw payload)
+    UI->>DB: payload running, runs row
+  end
+  loop every 4 s while running
+    B->>UI: GET /api/batches/:id
+    UI->>API: GET /runs/:runId (each running payload)
+    UI->>DB: store result + timings
+    UI->>API: POST /solves (next pending payloads)
+  end
+  UI->>DB: batch completed / completed_with_errors
+```
+
+### A3. UI database (ER)
+
+```mermaid
+erDiagram
+  scripts ||--o{ images : "built from"
+  batches ||--|{ batch_payloads : contains
+  batches ||--o{ runs : "solved by"
+
+  scripts {
+    uuid script_id PK
+    int bytes
+    text sha256
+    jsonb plugins
+  }
+  images {
+    text key PK
+    uuid script_id
+    jsonb packages
+  }
+  runs {
+    text run_id PK
+    text sub
+    text kind
+    text image_key
+    text status
+    int sandbox_boot_ms
+    int rhino_startup_ms
+    int solve_ms
+    int total_ms
+    timestamptz compute_started_at
+    timestamptz compute_ended_at
+  }
+  batches {
+    uuid id PK
+    text sub
+    text image_key
+    int concurrency
+    text status
+  }
+  batch_payloads {
+    uuid batch_id PK
+    int n PK
+    jsonb payload
+    text status
+    text run_id
+    jsonb result
+  }
+```
+
+### A4. Inside a solve sandbox
+
+What the `solver` user can and can't touch. Grasshopper definitions can run C# or Python, so the solve runs as an unprivileged user.
+
+```mermaid
+flowchart TB
+  subgraph vm["Solve sandbox (one caller)"]
+    subgraph rootown["Owned by root"]
+      scripts["/opt/scripts/*<br/>0755, run only"]
+      defs["/opt/definitions/id.gh<br/>0644, read only"]
+      envf["/etc/rhino-compute/environment<br/>root:solver 0640"]
+    end
+    subgraph solverown["solver user"]
+      run["/home/solver/run/<br/>payload, result (0700)"]
+      log["/home/solver/compute.log<br/>streamed as Log events"]
+      comp["Rhino Compute process<br/>localhost:5000"]
+    end
+  end
+  comp -- "reads token + key" --> envf
+  comp -- "reads" --> defs
+  comp -- "reads/writes" --> run
+  comp -- "writes" --> log
+  scripts -- "solve-one.sh" --> comp
+  vm -. "egress only via network policy" .-> net(("SOLVE_ALLOW_HOSTS<br/>or none"))
+```
+
+### A5. Local dev stack
+
+```mermaid
+flowchart LR
+  subgraph internet["Internet"]
+    sbx["Vercel Sandbox"]
+    vapi["Deployed Hono API"]
+  end
+  subgraph compose["docker compose"]
+    ts["tailscale<br/>Funnel :443, :8443"]
+    prov["provider :8787"]
+    kc["keycloak :8080"]
+    pg[("postgres :5432<br/>dbs: app (UI), keycloak")]
+  end
+  dev["pnpm dev:local<br/>API on :3000"]
+  web["pnpm -C web dev<br/>UI on :3100"]
+
+  sbx -- "https://TS_HOST" --> ts
+  vapi -- "https://TS_HOST:8443 (JWKS)" --> ts
+  ts -- ":443" --> prov
+  ts -- ":8443" --> kc
+  prov -- "JWKS (internal)" --> kc
+  kc --> pg
+  web -- "SQL" --> pg
+  web -- "localhost" --> dev
+  dev -- "JWKS" --> ts
+```
