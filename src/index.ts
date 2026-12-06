@@ -80,7 +80,7 @@ app.post("/scripts", async (c) => {
   const id = guid(ScriptId);
   const jwt = jwtOf(c);
   await checkAccess(jwt, id);
-  if (!force(c) && (await S.stageExists(P.names.script(id)))) return c.json({ ScriptId: id, cached: true });
+  if (!force(c) && (await S.stageExists(P.names.script(S.baseVersion(), id)))) return c.json({ ScriptId: id, cached: true });
   // The sandbox is created here so the caller's JWT only ever lives in its network policy (see createScriptStage).
   const name = await S.createScriptStage(id, jwt);
   const run = await start(scriptBuild, [id, name]);
@@ -96,8 +96,9 @@ app.post("/scripts/:ScriptId/plugins", async (c) => {
     fail(400, "packages must be [{ name, version }] using letters, digits, '.', '_' or '-'");
   const pkgs = (packages as P.Pkg[]).map(({ name, version }) => ({ name, version }));
   await checkAccess(jwtOf(c), id);
-  if (!(await S.stageExists(P.names.script(id)))) fail(404, "script not downloaded yet; POST /scripts first");
-  const imageKey = P.names.image(id, pkgs);
+  const version = S.baseVersion();
+  if (!(await S.stageExists(P.names.script(version, id)))) fail(404, `script not downloaded on base ${version} yet; POST /scripts first`);
+  const imageKey = P.names.image(version, id, pkgs);
   if (!force(c) && (await S.stageExists(imageKey))) return c.json({ imageKey, packages: pkgs, cached: true });
   const run = await start(imageBuild, [id, pkgs, imageKey]);
   return c.json({ imageKey, runId: run.runId }, 202);
@@ -108,7 +109,7 @@ app.post("/scripts/:ScriptId/plugins", async (c) => {
 /** Body is the raw Compute payload (e.g. { "values": [...] }), forwarded to the VM untouched. */
 app.post("/solves", async (c) => {
   const imageKey = c.req.query("imageKey");
-  const scriptId = P.scriptIdOf(imageKey) ?? fail(400, "imageKey query param must be a template key (s3-{ScriptId}-{hash})");
+  const scriptId = P.scriptIdOf(imageKey) ?? fail(400, "imageKey query param must be a template key (s3-{baseVersion}-{ScriptId}-{hash})");
   await checkAccess(jwtOf(c), scriptId);
   const payload = await c.req.text();
   if (!payload.trim()) fail(400, "body must be the Compute payload JSON");

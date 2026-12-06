@@ -12,17 +12,27 @@ const hash12 = (s: string) => createHash("sha256").update(s).digest("hex").slice
 export const hosts = (csv = "") => csv.split(",").map((h) => h.trim()).filter(Boolean);
 export const pluginsHash = (pkgs: Pkg[]) => hash12(pkgs.map((p) => `${p.name}@${p.version}`).sort().join("\n"));
 
+/** BASE_VERSION, e.g. "v4". Part of every stage name, so bumping it gives fresh script and template snapshots. */
+export const BASE_VERSION = /^[a-z0-9]{1,16}$/;
+
+/** Stage names carry the base version: s2/s3 snapshots built on an older base are never reused by a newer one. */
 export const names = {
   base: (version: string) => `base-${version}`,
-  script: (scriptId: string) => `s2-${scriptId.toLowerCase()}`,
-  image: (scriptId: string, pkgs: Pkg[]) => `s3-${scriptId.toLowerCase()}-${pluginsHash(pkgs)}`,
+  script: (version: string, scriptId: string) => `s2-${version}-${scriptId.toLowerCase()}`,
+  image: (version: string, scriptId: string, pkgs: Pkg[]) => `s3-${version}-${scriptId.toLowerCase()}-${pluginsHash(pkgs)}`,
   run: runName,
 };
 
-const IMAGE_KEY = /^s3-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-([0-9a-f]{12})$/;
+const IMAGE_KEY = /^s3-([a-z0-9]{1,16})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-([0-9a-f]{12})$/;
 
-/** The ScriptId an image (template) was built from, or null if `key` isn't an image key. Keeps access checks stateless. */
-export const scriptIdOf = (key: unknown) => (typeof key === "string" ? IMAGE_KEY.exec(key)?.[1] ?? null : null);
+/** What an image (template) key says about itself, or null if `key` isn't one. Keeps access checks stateless. */
+export const parseImageKey = (key: unknown) => {
+  const m = typeof key === "string" ? IMAGE_KEY.exec(key) : null;
+  return m ? { version: m[1]!, scriptId: m[2]!, pluginsHash: m[3]! } : null;
+};
+
+/** The ScriptId an image was built from, or null if `key` isn't an image key. */
+export const scriptIdOf = (key: unknown) => parseImageKey(key)?.scriptId ?? null;
 
 // ponytail: host lists are best guesses until the first real run; failures name the missing host.
 export const BASE_HOSTS = [

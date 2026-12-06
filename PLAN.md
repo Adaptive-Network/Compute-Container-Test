@@ -53,8 +53,8 @@ So the Sandbox SDK tracks snapshots for us, with no table. A stage "exists" if `
 | # | Stage | Sandbox name | Boots from | Network policy | Output |
 |---|---|---|---|---|---|
 | 1 | Install Compute + Yak | `base-v1` | `ubuntu:noble` | Install hosts only (hardcoded) | S1, `snapshotExpiration: 0` |
-| 2 | Download script | `s2-{ScriptId}` | S1 | `SCRIPT_PROVIDER_URL` host (JWT added by brokering) + `DOWNLOAD_HOST` | S2 |
-| 3 | Install plugins (the **template**) | `s3-{ScriptId}-{pluginsHash}` | S2 | Yak hosts | S3 = `imageKey` |
+| 2 | Download script | `s2-{baseVersion}-{ScriptId}` | S1 | `SCRIPT_PROVIDER_URL` host (JWT added by brokering) + `DOWNLOAD_HOST` | S2 |
+| 3 | Install plugins (the **template**) | `s3-{baseVersion}-{ScriptId}-{pluginsHash}` | S2 | Yak hosts | S3 = `imageKey` |
 | 4 | Solve | `run-{runId}`, not persistent | S3 | `SOLVE_ALLOW_HOSTS` (empty = `deny-all`) | Workflow outcome (result + timings) |
 
 `pluginsHash` = the first 12 hex characters of sha256 of the sorted list of `name@version` entries. Names stay within the 128-character limit and the allowed characters `[a-zA-Z0-9_-]`.
@@ -67,7 +67,7 @@ So the Sandbox SDK tracks snapshots for us, with no table. A stage "exists" if `
 4. Create the unprivileged `solver` user with `sandbox.createUser("solver")`. It's stored in the snapshot, and every solve runs as this user (see stage 4).
 5. Create `/opt/definitions` (owned by root, `0755`).
 6. Build the plugin parser (see section 3a) with `dotnet publish` from source uploaded from `vm/gh-plugins/`, and install it at `/opt/scripts/gh-plugins`. It references the `GH_IO.dll` that ships with `rhino-compute`, so no NuGet download is needed.
-7. Install the fetch script at `/opt/scripts/fetch-definition` (owned by root, `0755`, so `solver` can't change it). The repo's copy is uploaded only here, so every sandbox built from S1 has the same script. Changing it means bumping the base version (`base-v2`) and rebuilding.
+7. Install the fetch script at `/opt/scripts/fetch-definition` (owned by root, `0755`, so `solver` can't change it). The repo's copy is uploaded only here, so every sandbox built from S1 has the same script. Changing it (or anything in `vm/`) means bumping `BASE_VERSION` and rebuilding. Stage 2 and 3 names include the base version, so after a bump every script and template is rebuilt on the new base automatically; `?force=true` is only for rebuilding on the same base.
 8. `stop()` saves S1.
 
 Hosts allowed: the .NET install hosts, `mcneel-packages.s3.amazonaws.com`, and the https Ubuntu mirror. Confirm the exact list by running once and reading the failures.
@@ -124,7 +124,7 @@ Request: `{ "packages": [{ "name", "version" }] }`. An empty list is allowed. Na
   4. Poll the command every 2 s, backing off to 15 s, forwarding new lines of `compute.log` as `Log` events. The workflow sleeps between polls, so a long solve holds no request open and has no timeout except the sandbox's (`SOLVE_TIMEOUT_MIN`).
   5. Read `out.json`, stop Compute → `SolveFinished` ("script finished") or `SolveFailed`
   6. Stop the sandbox, close the stream.
-- **Outcome** (`GET /solves/:runId/result`): `{ status, result | error, timings: { sandboxBootMs, rhinoStartupMs, solveMs, totalMs }, computeStartedAt, computeEndedAt }`. `rhinoStartupMs` vs `solveMs` is the waiting-for-Rhino vs solving split; the compute window is the billing figure, recorded outside the VM.
+- **Outcome** (`GET /solves/:runId/result`): `{ status, result | error, timings: { sandboxBootMs, rhinoStartupMs, solveMs, totalMs }, computeStartedAt, computeEndedAt }`. `rhinoStartupMs` vs `solveMs` is the waiting-for-Rhino vs solving split (the first solve in a sandbox also includes compute.geometry's ~10 s load, see section 9); the compute window is the billing figure, recorded outside the VM.
 
 ## 3a. Plugin extraction (`vm/gh-plugins/`)
 
@@ -269,8 +269,7 @@ Not covered by the guide or the docs:
 - [ ] Exact host lists for stage 1 (.NET, https Ubuntu mirror) and stage 3 (Yak + package storage)
 - [ ] The custom image `image/Dockerfile` (ubuntu:noble with ca-certificates, sudo, jq and https apt) pushed to Vercel Container Registry works as a sandbox image, including `createUser`
 - [x] Health check is `/healthcheck`, and it needs the `RhinoComputeKey` header like every other route
-- [x] `/healthcheck` passes as soon as rhino.compute listens, but rhino.compute only starts a compute.geometry child (Rhino + Grasshopper, ~10 s to load) when the first proxied request arrives; `/healthcheck` isn't proxied. `wait-healthy.sh` sends a warm-up `GET /version` after the health check and waits for its answer, so child startup counts as Rhino startup, not solve time
-- [ ] Confirm `GET /version` is proxied to a child on the Linux build (if rhino.compute answers it itself, the warm-up returns at once and child startup is counted in the solve again)
+- [x] `/healthcheck` passes as soon as rhino.compute listens. rhino.compute only starts a compute.geometry child (Rhino + Grasshopper, ~10 s to load) when the first proxied request arrives, so a solve's first `/grasshopper` call includes that load: `rhinoStartupMs` is rhino.compute's startup and `solveMs` includes the child's. (Compute is started without priming, by choice.)
 - [x] `/io` takes `{ algo }` and returns `Inputs[]` with `Name`, `AtLeast`, `AtMost`, `ParamType`, `Default` (no longer used: inputs aren't read before a solve)
 - [x] `/grasshopper` takes `{ algo, pointer: null, values }` and returns `values[]` in the same InnerTree format (checked: `Name="Jack"` gave `Text="Hello, Jack"`)
 - [ ] Whether `pointer` can be a local file path (would avoid base64-encoding the definition on every solve)

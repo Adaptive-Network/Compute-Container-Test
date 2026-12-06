@@ -219,7 +219,7 @@
           "Templates"
         ],
         "summary": "Stage 3: install Yak packages and snapshot a template (workflow)",
-        "description": "No /io capture: the definition's inputs aren't read up front. The imageKey is deterministic (s3-{ScriptId}-{hash of packages}).",
+        "description": "No /io capture: the definition's inputs aren't read up front. The imageKey is deterministic (s3-{BASE_VERSION}-{ScriptId}-{hash of packages}), so a new base version gives new templates.",
         "parameters": [
           {
             "name": "ScriptId",
@@ -357,7 +357,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "example": "s3-11111111-1111-4111-8111-111111111111-0123456789ab"
+              "example": "s3-v1-11111111-1111-4111-8111-111111111111-0123456789ab"
             }
           }
         ],

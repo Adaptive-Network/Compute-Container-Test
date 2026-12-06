@@ -20,7 +20,8 @@ export type RunEventType = RunEvent["type"];
 export type SolveTimings = {
   sandboxBootMs: number | null;   // workflow start → solve sandbox created from the template
   rhinoStartupMs: number | null;  // Compute launched → healthcheck passing
-  solveMs: number | null;         // measured by solve-one.sh inside the VM (just the /grasshopper call)
+  solveMs: number | null;         // measured by solve-one.sh inside the VM: the /grasshopper call, which on a fresh
+                                  // sandbox includes rhino.compute starting its compute.geometry child (~10 s)
   totalMs: number;                // workflow start → result collected
 };
 

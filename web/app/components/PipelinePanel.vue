@@ -159,7 +159,7 @@ watch(() => ws.value.scriptId, () => loadScript(), { immediate: true });
           <UButton icon="i-lucide-package-check" label="Build template" :loading="building" :disabled="!ws.scriptId" @click="buildImage" />
           <UCheckbox v-model="forceImage" label="Force rebuild" class="self-center" />
         </div>
-        <p class="text-xs text-muted">Template names don't include the base version: after rebuilding the base, tick Force rebuild here (and Force re-download in step 2).</p>
+        <p class="text-xs text-muted">Templates are per base version, so a new base gets new templates automatically. Force rebuild is only for rebuilding on the same base.</p>
         <RunView v-if="ws.imageRunId" :run-id="ws.imageRunId" @done="imageDone" />
         <div v-if="images.length" class="space-y-2">
           <p class="text-sm font-medium">Templates for this script</p>

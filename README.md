@@ -6,7 +6,7 @@ A stateless Hono API on Vercel that runs Rhino Compute inside Vercel Sandbox mic
 2. **Solve:** boot a fresh sandbox from a template for every solve, stream events and logs while it runs, and return the result.
 
 ```
-base-v1 (Compute + Yak + scripts)  →  s2-{ScriptId} (definition)  →  s3-{ScriptId}-{hash} (plugins = template)  →  one throwaway sandbox per solve
+base-{v} (Compute + Yak + scripts)  →  s2-{v}-{ScriptId} (definition)  →  s3-{v}-{ScriptId}-{hash} (plugins = template)  →  one throwaway sandbox per solve
 ```
 
 The full design is in [PLAN.md](PLAN.md).
@@ -41,7 +41,7 @@ The full design is in [PLAN.md](PLAN.md).
 5. **Scripts:** put definitions in `provider/scripts/{ScriptId}.gh` (or `.ghx`). A test definition is included as ScriptId `11111111-1111-4111-8111-111111111111`; it takes one text input, `Name`, and uses no third-party plugins.
 6. **Sandbox image:** run `vercel vcr login docker`, then `vercel vcr create rhino-base` once, then `vercel vcr build docker image rhino-base:noble --push -- --provenance=false`. Set `BASE_IMAGE` to match. The Vercel project name must be lowercase letters, digits and hyphens: the registry rejects names with dots or underscores ("invalid project slug").
 7. **Vercel:** `vercel link`, then `vercel env pull` (gives local dev the sandbox OIDC token), and add the API env vars from `.env.example` to the project.
-8. **Fetch script:** `vm/fetch-definition` is installed into the base in stage 1. If you change anything in `vm/` after building the base, bump `BASE_VERSION` and rebuild.
+8. **Base version:** everything in `vm/` (including `vm/fetch-definition`) is installed into the base in stage 1. After changing it, bump `BASE_VERSION` and rebuild the base. Script and template names include the base version (`s2-{v}-…`, `s3-{v}-…`), so the next download and template build happen on the new base by themselves, with no force needed.
 9. **Run:** `pnpm dev:local` (API on http://localhost:3000), then `pnpm -C web dev` (UI on http://localhost:3100). The files in `vm/` are bundled when the API starts: after editing them, run `pnpm embed-vm`.
 
 ## API
@@ -152,8 +152,8 @@ Each stage boots from the previous snapshot with only the network access it need
 flowchart LR
   img["Container image<br/>rhino-base:noble"]
   s1["base-v1<br/>Compute, Yak, scripts,<br/>gh-plugins, solver user"]
-  s2["s2-ScriptId<br/>definition"]
-  s3["s3-ScriptId-hash<br/>plugins installed<br/>(the template)"]
+  s2["s2-v-ScriptId<br/>definition"]
+  s3["s3-v-ScriptId-hash<br/>plugins installed<br/>(the template)"]
   run["run-{runId}<br/>throwaway, persistent: false"]
 
   img -- "Stage 1<br/>allow: .NET, NuGet, McNeel, Ubuntu mirror" --> s1
@@ -177,7 +177,7 @@ sequenceDiagram
   participant API as Hono API
   participant P as Script provider
   participant WF as Workflow (scriptBuild)
-  box Vercel Sandbox s2-ScriptId
+  box Vercel Sandbox s2-v-ScriptId
     participant FW as Firewall
     participant VM as fetch-definition / gh-plugins
   end

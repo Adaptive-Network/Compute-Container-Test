@@ -144,7 +144,7 @@ async function listPluginsStep(name: string, path: string) {
 
 // ---- Stage 3: plugins (the template) ---------------------------------------------------
 
-/** `name` is the image key (s3-{ScriptId}-{pluginsHash}), computed by the route. */
+/** `name` is the image key (s3-{baseVersion}-{ScriptId}-{pluginsHash}), computed by the route. */
 export async function imageBuild(scriptId: string, pkgs: Pkg[], name: string): Promise<ImageOutcome> {
   "use workflow";
   const started = Date.now();

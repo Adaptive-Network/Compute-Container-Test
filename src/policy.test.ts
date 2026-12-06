@@ -6,7 +6,7 @@ const ID = "3F2B8C1E-0000-4000-8000-000000000001";
 
 test("stage names are lowercase, valid and within 128 chars", () => {
   const pkgs = [{ name: "Pufferfish", version: "3.0.0" }];
-  for (const n of [P.names.base("v1"), P.names.script(ID), P.names.image(ID, pkgs), P.names.run("wrun_01ABC")]) {
+  for (const n of [P.names.base("v1"), P.names.script("v1", ID), P.names.image("v1", ID, pkgs), P.names.run("wrun_01ABC")]) {
     assert.match(n, /^[a-z0-9_-]+$/);
     assert.ok(n.length <= 128);
   }
@@ -43,12 +43,26 @@ test("hosts() splits and trims", () => {
   assert.deepEqual(P.hosts(undefined), []);
 });
 
-test("scriptIdOf reads the ScriptId back out of an image key", () => {
-  const key = P.names.image(ID, [{ name: "A", version: "1" }]);
+test("image keys carry the base version and read back", () => {
+  const pkgs = [{ name: "A", version: "1" }];
+  const key = P.names.image("v4", ID, pkgs);
+  assert.match(key, /^s3-v4-/);
+  assert.notEqual(key, P.names.image("v5", ID, pkgs));
+  assert.deepEqual(P.parseImageKey(key), { version: "v4", scriptId: ID.toLowerCase(), pluginsHash: P.pluginsHash(pkgs) });
   assert.equal(P.scriptIdOf(key), ID.toLowerCase());
-  assert.equal(P.scriptIdOf("s2-" + ID), null);
-  assert.equal(P.scriptIdOf("s3-not-a-guid-abcdefabcdef"), null);
+  assert.equal(P.scriptIdOf(`s3-${ID.toLowerCase()}-abcdefabcdef`), null); // old format, no version
+  assert.equal(P.scriptIdOf(P.names.script("v4", ID)), null);
   assert.equal(P.scriptIdOf(42), null);
+});
+
+test("script snapshots differ per base version", () => {
+  assert.equal(P.names.script("v4", ID), `s2-v4-${ID.toLowerCase()}`);
+  assert.notEqual(P.names.script("v4", ID), P.names.script("v5", ID));
+});
+
+test("BASE_VERSION pattern", () => {
+  for (const ok of ["v1", "v42", "2026a"]) assert.match(ok, P.BASE_VERSION);
+  for (const bad of ["", "V1", "v-1", "v_1", "a".repeat(17)]) assert.doesNotMatch(bad, P.BASE_VERSION);
 });
 
 test("run names are valid sandbox names", () => {

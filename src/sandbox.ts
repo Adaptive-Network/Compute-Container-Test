@@ -21,7 +21,13 @@ export const LOGS = {
 };
 const RUN_DIR = `${SOLVER_HOME}/run`;
 const solveHosts = () => P.hosts(process.env.SOLVE_ALLOW_HOSTS);
-export const baseName = () => P.names.base(process.env.BASE_VERSION ?? "v1");
+/** BASE_VERSION (default v1); validated because it's part of every stage name. */
+export function baseVersion() {
+  const v = process.env.BASE_VERSION ?? "v1";
+  if (!P.BASE_VERSION.test(v)) throw new Error(`BASE_VERSION must be 1-16 lowercase letters or digits, got "${v}"`);
+  return v;
+}
+export const baseName = () => P.names.base(baseVersion());
 export const tail = (s: string, n = 4000) => (s.length > n ? s.slice(-n) : s);
 
 export class StageError extends Error {
@@ -162,7 +168,7 @@ export async function startBase() {
  *  to provider requests), so it never enters the VM and is never stored in workflow run history. */
 export async function createScriptStage(scriptId: string, callerJwt: string) {
   const policy = P.scriptPolicy(env("SCRIPT_PROVIDER_URL"), P.hosts(env("DOWNLOAD_HOST")), callerJwt);
-  const name = P.names.script(scriptId);
+  const name = P.names.script(baseVersion(), scriptId);
   await createStage(name, { stage: baseName() }, policy, 15);
   return name;
 }
@@ -184,8 +190,8 @@ export async function listPlugins(name: string, path: string) {
 // ---- Stage 3: plugins -----------------------------------------------------------
 
 export async function createImageStage(scriptId: string, pkgs: Pkg[]) {
-  const name = P.names.image(scriptId, pkgs);
-  await createStage(name, { stage: P.names.script(scriptId) }, P.pluginsPolicy(), 30);
+  const name = P.names.image(baseVersion(), scriptId, pkgs);
+  await createStage(name, { stage: P.names.script(baseVersion(), scriptId) }, P.pluginsPolicy(), 30);
   return name;
 }
 
