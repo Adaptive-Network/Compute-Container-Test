@@ -269,7 +269,8 @@ Not covered by the guide or the docs:
 - [ ] Exact host lists for stage 1 (.NET, https Ubuntu mirror) and stage 3 (Yak + package storage)
 - [ ] The custom image `image/Dockerfile` (ubuntu:noble with ca-certificates, sudo, jq and https apt) pushed to Vercel Container Registry works as a sandbox image, including `createUser`
 - [x] Health check is `/healthcheck`, and it needs the `RhinoComputeKey` header like every other route
-- [x] `/healthcheck` passes as soon as rhino.compute listens, ~10 s before its first compute.geometry child (Rhino + Grasshopper) is ready on `localhost:6001`. `wait-healthy.sh` also waits for the child's "Now listening" log line, so that time counts as Rhino startup, not solve time
+- [x] `/healthcheck` passes as soon as rhino.compute listens, but rhino.compute only starts a compute.geometry child (Rhino + Grasshopper, ~10 s to load) when the first proxied request arrives; `/healthcheck` isn't proxied. `wait-healthy.sh` sends a warm-up `GET /version` after the health check and waits for its answer, so child startup counts as Rhino startup, not solve time
+- [ ] Confirm `GET /version` is proxied to a child on the Linux build (if rhino.compute answers it itself, the warm-up returns at once and child startup is counted in the solve again)
 - [x] `/io` takes `{ algo }` and returns `Inputs[]` with `Name`, `AtLeast`, `AtMost`, `ParamType`, `Default` (no longer used: inputs aren't read before a solve)
 - [x] `/grasshopper` takes `{ algo, pointer: null, values }` and returns `values[]` in the same InnerTree format (checked: `Name="Jack"` gave `Text="Hello, Jack"`)
 - [ ] Whether `pointer` can be a local file path (would avoid base64-encoding the definition on every solve)
