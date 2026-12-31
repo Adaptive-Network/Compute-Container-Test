@@ -16,3 +16,7 @@ provider/scripts/*.ghx
 .vercel
 .env*
 !.env.example
+.lat-build
+.mcp.json
+lat.md/.cache/*
+!lat.md/.cache/lat_init.json
